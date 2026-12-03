@@ -1,19 +1,14 @@
 name: node (all platforms)
 
-# One workflow with a matrix, instead of one file per platform like the V8 jobs:
-# every Node platform is built with the same steps (configure from
-# node.<platform>_<arch>.configure.txt, package_node.sh, verify_node_bundle.sh),
-# so the only per-platform differences are the runner, the args file, and the
-# toolchain setup. The V8 jobs each need their own depot_tools workaround, which
-# is why they are separate files.
+# One workflow with a matrix instead of one file per platform like the V8 jobs: every
+# Node platform is built the same way (configure from node.<platform>_<arch>.configure.txt,
+# package_node.sh, verify_node_bundle.sh), so a platform only differs in its runner, its
+# args file and its toolchain step. The V8 jobs each need their own depot_tools
+# workaround, which is why those are separate files.
 #
-# Android is in the matrix and cross-compiled with the NDK. Upstream says Android
-# is not a supported platform and has no CI for it, so the cross toolchain is handed
-# to configure through gyp's environment variables - see node.android_*.configure.txt
-# and prepare_node_build.sh (Node's own ./android-configure sets the same things and
-# then calls ./configure). The bundle check for those targets is compile-and-link with
-# the NDK compiler, not a run (there is no device), which still catches a missing
-# archive, a wrong --whole-archive group, or an ABI mismatch.
+# Android and iOS are cross-built here even though upstream Node does not build them.
+# How each target gets its toolchain is written up in the args file named after it; the
+# bundle check for a target with no device to run on is compile-and-link only.
 
 on:
   workflow_dispatch:
@@ -53,12 +48,10 @@ permissions:
   contents: write
 
 jobs:
-  # The matrix is built here rather than written out on the job, because the
-  # `only` filter has to remove whole matrix entries and a job-level `if` cannot
-  # see `matrix`. build_all.yml passes `only` once per platform, so that
-  # vars.SKIP_WINDOWS and vars.SKIP_APPLE switch platforms off the way they do for
-  # the V8 jobs, and a skipped platform still counts as "not a failure" when the
-  # release assets are assembled.
+  # The matrix is built here rather than written out on the job because the `only`
+  # filter has to drop whole matrix entries, and a job-level `if` cannot see `matrix`.
+  # build_all.yml passes `only` once per platform, so vars.SKIP_WINDOWS and
+  # vars.SKIP_APPLE switch platforms off the way they do for the V8 jobs.
   pick:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -68,11 +61,10 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Check the Apple toolchain wrappers
-        # tools/apple_toolchain.sh writes the compiler wrappers that give the iOS and
-        # macOS-cross jobs their SDK and target triple. It cannot be exercised on a Linux
-        # machine against a real Xcode, so this runs it against a stand-in SDK and a
-        # logging xcrun and asserts what the compiler would be handed. Doing it here, in
-        # seconds, is what keeps a wrong triple from surfacing an hour into a macOS build.
+        # tools/apple_toolchain.sh writes the wrappers that give the iOS and macOS-cross
+        # jobs their SDK and target triple. There is no Xcode on this runner, so the test
+        # runs the script against a stand-in SDK and a logging xcrun and asserts what the
+        # compiler would be handed; a wrong triple then costs seconds, not an hour.
         run: bash tools/test_apple_toolchain.sh
 
       - id: pick
@@ -85,79 +77,46 @@ jobs:
 
           entries = [
             {"platform": "linux", "arch": "x86_64", "runner": "ubuntu-24.04"},
-            # Native arm64 runner, because the build has to run its own mksnapshot and
-            # torque. A cross build would need the host toolset to be built for x86_64
-            # while still producing arm64 V8 internals (that is what the NDK entries do,
-            # with the simulator - see patches/godotjs-v8-trap-handler-host-toolset.patch)
-            # plus an aarch64 cross compiler for the target and --openssl-no-asm. It has
-            # never been tried for the linux entry, and a free native runner needs none
-            # of it, so this stays on the arm64 image.
+            # Native arm64 runner: the build runs its own mksnapshot and torque, so a
+            # cross build would need a host toolset for x86_64 next to arm64 V8 internals
+            # (what the NDK entries do). A free native runner needs none of that.
             {"platform": "linux", "arch": "arm64", "runner": "ubuntu-24.04-arm"},
             {"platform": "macos", "arch": "arm64", "runner": "macos-latest"},
             # macOS x86_64 is cross-built on the arm64 runner, which splits Node's
             # toolset and therefore needs the two fixes prepare_node_build.sh carries.
-            # Node 26 asks for Xcode >= 16.4, and the arm64 image's Xcode is newer than
-            # that, so nothing has to be pinned here.
-            #
-            # Native Intel images do exist, but every hosted Intel macOS label is a
-            # *larger* runner (macos-15-intel / macos-15-large, macos-26-intel /
-            # macos-26-large), and GitHub only offers larger runners on the Team and
-            # Enterprise Cloud plans: on a Free or Pro account such a job would queue and
-            # never start. Switch this entry if the repository ever gets one of those.
+            # A native Intel image would do, but every hosted Intel macOS label is a
+            # larger runner, and those only run on the Team/Enterprise plans - on a Free
+            # account the job would queue and never start.
             {"platform": "macos", "arch": "x86_64", "runner": "macos-latest",
              "cargo_target": "x86_64-apple-darwin"},
             {"platform": "windows", "arch": "x86_64", "runner": "windows-2022"},
-            # arm64 Windows builds on GitHub's own arm64 Windows runner. The label is
-            # in actions/runner-images' index ("Windows 11 Arm64 with Visual Studio
-            # 2026": windows-11-arm), and that image already carries everything this
-            # job installs: VS with VC.Tools.ARM64 and VC.Llvm.Clang, ninja, rustup,
-            # Windows SDKs 10.0.22621 and 10.0.26100. Because the runner's own
-            # architecture is the target's, none of the gaps a cross build from an x64
-            # runner falls into can appear: there is no host/target toolset split to
-            # get wrong, clang-cl emits its own architecture without being told, and
-            # Rust builds Temporal once. tools/local_windows_ninja_check.sh --arch arm64
-            # rehearses the cross shape instead (this machine is x64) and covers what
-            # that shape would need: the host-toolset fix in
-            # patches/godotjs-gyp-win-host-toolset.patch, --target=aarch64-windows-msvc
-            # on the target toolset only, and Temporal off, because
-            # patches/node-66823-rust-host-target.patch skips Windows on purpose.
+            # arm64 Windows builds on GitHub's own arm64 Windows runner, whose image
+            # already carries VS with VC.Tools.ARM64 and VC.Llvm.Clang, ninja, rustup and
+            # the SDKs. Building for the runner's own architecture avoids every gap a
+            # cross build from an x64 runner falls into. tools/local_windows_ninja_check.sh
+            # --arch arm64 rehearses the cross shape instead, with Temporal off.
             {"platform": "windows", "arch": "arm64", "runner": "windows-11-arm",
              "vs_arch": "arm64"},
-            # Android: both targets are cross-built on the same Linux x86_64 runner,
-            # with the NDK supplying the target compiler. Host tools (mksnapshot, the JS
-            # snapshot blob) are still built with the runner's own compiler, which is
-            # what makes these work without qemu.
+            # Android targets are cross-built on the Linux x86_64 runner with the NDK
+            # supplying the target compiler; host tools still use the runner's compiler,
+            # which is what makes these work without qemu.
             {"platform": "android", "arch": "arm64", "runner": "ubuntu-24.04",
              "cargo_target": "aarch64-linux-android"},
-            # android arm32 (armv7) is not in the matrix, and not because nobody tried
-            # it: V8 refuses to be built for 32-bit ARM from a 64-bit machine. Compiling
-            # anything with -DV8_TARGET_ARCH_ARM on an x64 host stops at
-            #   deps/v8/include/v8config.h:994: error: Target architecture arm is only
-            #   supported on arm and ia32 host
-            # which also rules out the arm64 hosted runner (V8_HOST_ARCH_ARM64 is not
-            # arm or ia32 there either). Producing android.arm32 needs a 32-bit ARM
-            # build machine; node.android_arm32.configure.txt keeps the recipe for it.
+            # android arm32 (armv7) is not in the matrix: V8 refuses to be built for
+            # 32-bit ARM on a 64-bit host, so that bundle needs a 32-bit ARM build
+            # machine. node.android_arm32.configure.txt keeps the recipe for it.
             {"platform": "android", "arch": "x86_64", "runner": "ubuntu-24.04",
              "cargo_target": "x86_64-linux-android"},
-            # iOS: built from a macOS runner with wrapper compilers that bake in the
-            # iPhoneOS SDK (gyp has no ios flavour). Same CPU as the runner, so the
-            # args file passes --cross-compiling to get the host toolset it needs to
-            # run mksnapshot. See node.ios_arm64.configure.txt.
+            # iOS: built on a macOS runner with wrapper compilers that bake in the
+            # iPhoneOS SDK (gyp has no ios flavour), with --cross-compiling in the args
+            # file so the host tools it has to run are still built for the runner.
             {"platform": "ios", "arch": "arm64", "runner": "macos-latest",
              "cargo_target": "aarch64-apple-ios"},
-            # The iOS simulator. No iOS device has an x86 CPU, so this is not a device
-            # target: Godot builds the simulator as `platform=ios arch=x86_64
-            # simulator=yes`, and the module asks for a bundle named after the engine's
-            # own arch name - node_<version>_ios.x86_64.tar.zst - which is why the target
-            # has to exist. The arguments are the device file's with a different CPU; the
-            # simulator lives in the toolchain (-target
-            # x86_64-apple-ios<version>-simulator and the iPhoneSimulator SDK, written by
-            # tools/apple_toolchain.sh --simulator).
-            # temporal=off: Temporal is Rust, and Rust publishes no standard library for
-            # x86_64-apple-ios-sim - checked in the dist manifests of 1.99.1 and 1.100.0,
-            # where aarch64-apple-ios-sim appears and x86_64-apple-ios-sim does not - so
-            # there is nothing to compile it with here. The device bundle keeps Temporal;
-            # a simulator bundle is missing only that one JS API.
+            # The iOS simulator: not a device target, but Godot builds the simulator as
+            # `platform=ios arch=x86_64 simulator=yes` and asks for a bundle named after
+            # that arch name, so the target has to exist. temporal=off because Rust
+            # publishes no standard library for x86_64-apple-ios-sim; the device bundle
+            # keeps Temporal.
             {"platform": "ios", "arch": "x86_64", "runner": "macos-latest",
              "simulator": "true", "temporal": "off"},
           ]
@@ -185,16 +144,14 @@ jobs:
         entry: ${{ fromJson(needs.pick.outputs.entries) }}
     name: node ${{ matrix.entry.platform }} ${{ matrix.entry.arch }}
     runs-on: ${{ matrix.entry.runner }}
-    # A full Node build takes about 26 minutes on a 16-core machine (measured for
-    # this bundle); a 4-core runner needs several times that. This is a hang guard,
-    # not a budget: the GitHub default of 360 minutes is too long to wait on a build
-    # that stopped making progress.
+    # A full Node build takes about 26 minutes on a 16-core machine; a 4-core runner
+    # needs several times that. This is a hang guard, not a budget - the GitHub default
+    # of 360 minutes is too long to wait on a build that stopped making progress.
     timeout-minutes: 240
     defaults:
       run:
-        # Plain `bash`. The runner looks the interpreter up on PATH, so on macOS the
-        # Homebrew bash installed by the Toolchain step is what runs these steps.
-        # A literal also sidesteps which contexts an expression here may use.
+        # Plain `bash`, looked up on PATH: on macOS that is the Homebrew bash the Toolchain
+        # step installs, which is what these scripts are written for.
         shell: bash
     env:
       NODE_VERSION: ${{ inputs.node_version }}
@@ -204,17 +161,15 @@ jobs:
       # Where a finished platform publishes its bundle. Empty means node-<version>,
       # computed in the step so the rule lives in one place.
       RELEASE_TAG: ${{ inputs.release_tag }}
-      # zstd level for the published bundle. 15 is already past the point where more
-      # levels pay back much - on the Linux bundle, zip gives 88 MB, level 15 gives
-      # 66 MB and level 19 gives 58 MB - while the time goes 8 s -> 30 s. Raise it to
-      # 19 here if the download size starts to matter more than the extra minute.
+      # zstd level for the published bundle. 15 is past the point where more levels pay
+      # back much (Linux bundle: level 15 gives 66 MB, level 19 gives 58 MB) while the
+      # time goes 8 s -> 30 s.
       RELEASE_ZSTD_LEVEL: 15
       # Stop before uploading an asset GitHub would reject: one release file may not
-      # pass 2 GB. Nothing here should come close to that - no platform compiles C++
-      # debug information any more (prepare_node_build.sh takes it out of Node's build
-      # files and tools/check_no_debug_info.py proves it after configure), and the
-      # Linux bundle packs to tens of megabytes - so an asset that reaches this number
-      # means the debug information came back or something else went wrong early.
+      # pass 2 GB. No bundle compiles C++ debug information any more (see the block that
+      # removes it in prepare_node_build.sh, checked after configure by
+      # tools/check_no_debug_info.py), so nothing should come close to this; an asset
+      # that does means the debug information came back or something else went wrong.
       RELEASE_ASSET_MAX_MB: 1900
       # Bionic API level the NDK wrappers target. 28 matches the minimum the Godot
       # Android export templates use.
@@ -223,14 +178,12 @@ jobs:
       # moluopro/libnode use for their shipped libnode.
       NODE_IOS_DEPLOYMENT: ${{ vars.NODE_IOS_DEPLOYMENT || '16.0' }}
       # Rust used to build Temporal (deps/crates). Pinned, because Node links the Rust
-      # static library with the platform's own linker: every symbol std needs has to be
-      # reachable without rustc being asked to add anything. Rust 1.100.0 stopped
-      # importing the Windows WaitOnAddress group through raw-dylib (api-ms-win-core-synch
-      # -l1-2-0, which needs no import library) and now leaves that to the link, which a
-      # foreign build system knows nothing about - mksnapshot.exe then dies with
+      # static library with the platform's own linker, so every symbol the Rust standard
+      # library needs has to be reachable without rustc adding anything: 1.100.0 stopped
+      # importing the Windows WaitOnAddress group and mksnapshot.exe then died with
       # "unresolved external symbol __imp_WaitOnAddress". The last image that built
-      # Windows green carried 1.99.1, so that is what Temporal is built with; raise the
-      # repository variable once a newer Rust is proven on all four OSes.
+      # Windows green carried 1.99.1. Raise this repository variable once a newer Rust
+      # is proven on all four OSes.
       RUST_TEMPORAL_TOOLCHAIN: ${{ vars.NODE_RUST_TOOLCHAIN }}
 
     steps:
@@ -243,14 +196,10 @@ jobs:
           python-version: '3.12'
 
       - name: Check that the release asset can be compressed
-        # The published bundle is a .tar.zst. Nothing on a Windows runner can make
-        # one as shipped (there is no zstd there), so this step gets zstd onto the
-        # machine - apt or brew where there is a package manager, the official win64
-        # zip otherwise - and then does a real pack plus unpack plus byte compare on
-        # a throwaway bundle. That answers, in seconds and on every platform:
-        # "can this runner get zstd at all", "does the downloaded binary run", "can
-        # this tar read the archive back". Finding any of those out at the end of a
-        # 40-minute build, when the asset is about to be published, wastes the round.
+        # The published bundle is a .tar.zst and a Windows runner has no zstd, so this
+        # installs it (apt, brew, or the official win64 zip) and does a real pack,
+        # unpack and byte compare on a throwaway bundle. That answers "can this runner
+        # make one at all" in seconds instead of at the end of a 40-minute build.
         run: |
           set -euo pipefail
           bash Scripts/tools/zstd_tool.sh ensure
@@ -259,34 +208,23 @@ jobs:
       - name: Developer environment for Visual Studio
         if: ${{ matrix.entry.platform == 'windows' }}
         # The same procedure Node's own vcbuild.bat runs - find Visual Studio with
-        # vswhere, call vcvarsall.bat, keep the result - packaged as a step (the
-        # vswhere wrapper Node ships, tools/msvs/vswhere_usability_wrapper.cmd, is by
-        # the same author as this action). It exports the developer environment -
-        # PATH, INCLUDE, LIB, VSINSTALLDIR, VisualStudioVersion, WindowsSdkDir - to
-        # every later step, which a bash step cannot do by itself.
+        # vswhere, call vcvarsall.bat, keep the result - as a step, so the developer
+        # environment (PATH, INCLUDE, LIB, VSINSTALLDIR, VisualStudioVersion,
+        # WindowsSdkDir) reaches every later step; a bash step cannot export those.
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
-          # Which vcvarsall environment to load. Every entry says so itself: the x64
-          # entries want the amd64 prompt, and the arm64 entry runs on an arm64 runner
-          # so it wants the arm64 one (an amd64_arm64 cross prompt would hand the build
-          # an x64 host toolchain, which is what made the host tools of a cross build
-          # the wrong architecture).
+          # Each matrix entry says which vcvarsall environment it wants: the x64 entries
+          # the amd64 prompt, the arm64 entry the arm64 one, because it runs on an arm64
+          # runner and a cross prompt would hand the build an x64 host toolchain.
           arch: ${{ matrix.entry.vs_arch || 'amd64' }}
 
       - name: Rust toolchain for Temporal
-        # Temporal (the JS API) is built from deps/crates with cargo, and Node enables
-        # it by default; a runner without Rust would otherwise produce a bundle without
-        # it after a one-line warning. prepare_node_build.sh refuses that (and checks the
-        # rustc >= 1.86 minimum from BUILDING.md), so all this step has to do is show what
-        # is installed and, for a cross build, make the target's standard library
-        # available. The static library cargo produces is compiled, not linked, so cargo
-        # needs no linker for the target - just `rustup target add`.
-        # The Rust version is not pinned by default: Node's own Windows CI declares 1.88
-        # and has in practice been building against the runner image's rolling stable
-        # (nodejs/node#67589), and the Windows breakage a newer Rust exposes is a missing
-        # import library, fixed by
-        # patches/godotjs-node-crates-win-synchronization.patch - not a reason to hold the
-        # compiler back.
+        # Temporal (the JS API) is Rust under deps/crates and Node enables it by default,
+        # so a runner without Rust would otherwise produce a bundle without it after one
+        # warning line; prepare_node_build.sh refuses that, and all this step has to do is
+        # install the target's standard library for a cross build (cargo produces a static
+        # library here, so it needs no linker for the target). The version is not pinned by
+        # default: Node's own Windows CI builds against the image's rolling stable.
         shell: bash
         env:
           TEMPORAL: ${{ matrix.entry.temporal }}
@@ -326,29 +264,25 @@ jobs:
           echo "cargo: $(cargo --version), rustc: $(rustc --version)"
 
       - name: Toolchain
-        # Runs on the image's bash; this step installs the newer bash the rest of the
-        # job then uses, so it has to stay compatible with 3.2.
+        # Installs the newer bash the rest of the job uses, so this step itself has to
+        # stay compatible with the image's 3.2.
         shell: bash
         env:
-          # The Apple branches hand this to Scripts/tools/apple_toolchain.sh as
-          # --rust-triple, so cargo's build scripts and Node's own compile lines use one
-          # toolchain.
+          # Passed to Scripts/tools/apple_toolchain.sh as --rust-triple, so cargo's build
+          # scripts and Node's compile lines use one toolchain.
           CARGO_TARGET: ${{ matrix.entry.cargo_target }}
-          # "true" on the iOS simulator entry: same SDK queries and a triple that ends in
-          # -simulator instead of the device's.
+          # "true" on the iOS simulator entry: same SDK queries, triple ends in -simulator.
           NODE_IOS_SIMULATOR: ${{ matrix.entry.simulator }}
         run: |
           set -euo pipefail
           case "$NODE_PLATFORM" in
             linux)
-              # Node 26 needs GCC >= 13.2 or Clang >= 19.1 - but that is only half
-              # the requirement: the C++ standard library headers have to come from
-              # the same generation, because V8 14.x uses C++20 library pieces that
-              # libstdc++ 12 has in an incomplete form (its std::atomic_ref has no
-              # deduction guide, and cppgc relies on CTAD there). A clang from a
-              # newer generation paired with libstdc++ 12 headers fails somewhere
-              # around src/heap/cppgc, which is 30 minutes into the build.
-              # So name the compiler explicitly and check the pair before starting.
+              # Node 26 needs GCC >= 13.2 or Clang >= 19.1, and the C++ standard library
+              # headers have to come from the same generation: V8 14.x uses C++20 library
+              # pieces libstdc++ 12 only has in incomplete form (its std::atomic_ref has no
+              # deduction guide, which cppgc needs). A newer clang with libstdc++ 12
+              # headers fails inside src/heap/cppgc half an hour in, so the pair is pinned
+              # and checked before anything starts.
               sudo apt-get update
               sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
                 ninja-build xz-utils gcc-13 g++-13
@@ -359,8 +293,8 @@ jobs:
               echo "image defaults: $(cc --version | head -1) / $(c++ --version | head -1)"
               echo "pinned to:      $(gcc-13 --version | head -1) / $(g++-13 --version | head -1)"
 
-              # The standard library this compiler will actually include, which is
-              # not the same thing as the compiler's own version.
+              # The standard library this compiler will actually include, which is not the
+              # same question as the compiler's own version.
               read -r stdlib_major stdlib_minor < <(echo | g++-13 -dM -E -x c++ - \
                 | awk '/#define __GNUC__ /{g=$3} /#define __GNUC_MINOR__ /{m=$3} END{print g, m}')
               echo "libstdc++ headers in use: ${stdlib_major}.${stdlib_minor}"
@@ -370,19 +304,16 @@ jobs:
               fi
               ;;
             macos)
-              # Node 26 needs Xcode >= 16.4 (Apple LLVM >= 19). Print the version
-              # so a failure says whether the image is behind.
+              # Node 26 needs Xcode >= 16.4 (Apple LLVM >= 19); printing the version says
+              # whether the image is behind.
               xcodebuild -version
               ninja --version
-              # The image guarantees only /bin/bash 3.2. Homebrew's bash (5.x, and not
-              # a keg-only formula) is what these scripts are written for.
+              # The image only guarantees /bin/bash 3.2. Homebrew's bash is what these
+              # scripts are written for, and the runner starts a step with whatever bash
+              # it finds on PATH (actions/runner ScriptHandler.cs), so putting this
+              # directory in front is enough - and inner `bash Scripts/x.sh` calls then
+              # get the same interpreter.
               brew install bash
-              # The runner starts a step with whatever `bash` resolves to on PATH
-              # (actions/runner ScriptHandler.cs: WhichUtil.Which("bash")), so putting
-              # this directory in front is enough: no per-step shell string, and inner
-              # `bash Scripts/x.sh` calls get the same interpreter. Prepended explicitly
-              # rather than relying on the image's PATH order. `brew --prefix bash` is
-              # correct on both Apple Silicon and Intel images.
               BASH_DIR="$(brew --prefix bash)/bin"
               if [ ! -x "$BASH_DIR/bash" ]; then
                 echo "brew --prefix bash points at $BASH_DIR, which has no bash in it."
@@ -394,27 +325,20 @@ jobs:
               "$BASH_DIR/bash" --version | head -1
               echo "later steps resolve bash to: $(command -v bash)"
 
-              # A macOS arch that is not the runner's is a cross build, and the compiler
-              # has to be told which architecture to emit. gyp deliberately leaves -arch
-              # out of the flags when it is cross-compiling (xcode_emulation.GetLdflags
-              # skips it under `if not CrossCompileRequested()`), expecting the toolchain
-              # to carry it, so without this the compile lines name no architecture at
-              # all: the x86_64 build then compiles deps/zlib's SSE2 file for arm64 and
-              # emmintrin.h stops it with "This header is only meant to be used on x86
-              # and x64 architecture". Wrappers are the only way in, because gyp takes
-              # the target compiler as one program path (CC_target), not as a path plus
-              # flags - the same reason the iOS entry writes wrappers.
+              # A macOS arch that is not the runner's is a cross build, and gyp leaves
+              # -arch out of the flags when it is cross-compiling (xcode_emulation.GetLdflags
+              # skips it under `if not CrossCompileRequested()`), expecting the toolchain to
+              # carry it. Without this the compile lines name no architecture at all. A
+              # wrapper is the only way in because gyp takes the target compiler as one
+              # program path (CC_target), not as a path plus flags.
               host_arch="$(uname -m)"
               [ "$host_arch" = aarch64 ] && host_arch=arm64
               if [ "$NODE_ARCH" != "$host_arch" ]; then
-                # Same wrapper trick as iOS, and the same script: for macOS the only
-                # missing piece is -arch, and the script prints CC_host/CXX_host=cc/c++
-                # so the host toolset (mksnapshot, torque, the other programs the build
-                # runs on the runner itself) is still compiled by the runner's own
-                # compiler. gyp looks only at CC_host/CXX_host for it and otherwise
-                # reuses the target compiler (generator/ninja.py: `if not cc_host:
-                # cc_host = cc`), which would build those programs as $NODE_ARCH and
-                # then be unable to run them.
+                # The same script and trick as iOS: for macOS the only missing piece is
+                # -arch, and the script also prints CC_host/CXX_host so the host toolset
+                # (mksnapshot, torque) is still compiled by the runner's own compiler - gyp
+                # would otherwise reuse the target compiler for it and produce binaries it
+                # cannot run.
                 xflags=()
                 if [ -n "${CARGO_TARGET:-}" ]; then xflags+=(--rust-triple "$CARGO_TARGET"); fi
                 # ${xflags[@]+...} instead of "${xflags[@]}": the image's /bin/bash is 3.2,
@@ -425,10 +349,9 @@ jobs:
                   --out-dir "$RUNNER_TEMP/node-mac-bin" >> "$GITHUB_ENV"
                 echo "cross build $host_arch -> $NODE_ARCH: $(cat "$RUNNER_TEMP/node-mac-bin/cxx")"
 
-                # Running the probe needs Rosetta on an arm64 runner. Check now rather
-                # than after a 30-minute build: without it the check stops at the link,
-                # which still proves the archives are complete and in the order link.txt
-                # gives them.
+                # Running the probe needs Rosetta on an arm64 runner. Without it the check
+                # stops at the link, which still proves the archives are complete and in
+                # the order link.txt gives them.
                 if /usr/bin/arch -"$NODE_ARCH" /usr/bin/true 2>/dev/null; then
                   echo "the runner can run $NODE_ARCH binaries, the bundle check will run them"
                 else
@@ -439,9 +362,8 @@ jobs:
               fi
               ;;
             windows)
-              # From Node 24 on, Windows is built with clang-cl, which is an
-              # optional Visual Studio component. Fail here with the component
-              # names rather than deep inside configure.
+              # From Node 24 on, Windows is built with clang-cl, an optional Visual Studio
+              # component. Fail here with the component names instead of inside configure.
               clang-cl --version || {
                 echo "clang-cl is not on PATH. The runner image needs the Visual"
                 echo "Studio optional components"
@@ -449,12 +371,10 @@ jobs:
                 echo "  Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset"
                 exit 1
               }
-              # ./configure takes the LLVM version as --clang-cl's value: a bare
-              # --clang-cl stops with "argument --clang-cl: expected one argument".
-              # Node's own vcbuild.bat reads the version out of the installed LLVM
-              # toolset and passes --clang-cl=<version>, so do the same and let the
-              # build step add it to the arguments; the value also feeds gyp's
-              # llvm_version and the major is used to find clang_rt.profile.
+              # ./configure wants the LLVM version as --clang-cl's value (a bare
+              # --clang-cl stops with "expected one argument"). Node's own vcbuild.bat
+              # reads it from the installed toolset; the value also feeds gyp's
+              # llvm_version, whose major is used to find clang_rt.profile.
               clang_cl_version="$(clang-cl --version | head -1 | awk '{print $3}')"
               case "$clang_cl_version" in
                 [0-9]*)
@@ -467,28 +387,21 @@ jobs:
                   ;;
               esac
 
-              # The version alone does not make ninja compile with clang-cl.
-              # ./configure --clang-cl records the toolchain in the generated config;
-              # choosing the compiler is gyp's job, and its ninja generator looks cl.exe
-              # up through the Visual Studio environment. The only thing gyp lets you
-              # hand another compiler to is a make_global_settings CC entry, and gyp
-              # requires that entry in every .gyp file of the build, so Node cannot carry
-              # it - see patches/godotjs-gyp-win-clang-cl.patch, which adds a hook reading
-              # GODOTJS_NODE_CLANG_CL. The path goes in as an environment variable rather
-              # than a configure argument because it usually contains spaces.
-              # clang-cl can only be handed to gyp when the runner builds for its own
-              # architecture. A cross build would additionally need
-              # --target=aarch64-windows-msvc, and gyp's clang-cl hook only appends
-              # -m32/-m64, so a cross entry stays on cl.exe (and Node 24+ does not
-              # support cl.exe at all) - see the removal note in the matrix.
-              # "Is this the runner's own architecture" cannot be asked with uname -m:
-              # on the Windows-on-ARM runners Git Bash itself runs under emulation and
-              # reports x86_64 on an arm64 machine (measured on windows-11-arm), which
-              # would silently take the cross branch and leave GODOTJS_NODE_CLANG_CL
-              # unset. Visual Studio's environment says it correctly, and this step has
-              # already run vcvarsall by now. It spells the answer the way the Visual
-              # Studio command prompt does - x64 on an x64 runner, arm64 on an arm64
-              # one - so both that spelling and the uname one are accepted.
+              # The version alone does not make ninja compile with clang-cl: choosing the
+              # compiler is gyp's job, and its ninja generator looks cl.exe up through the
+              # Visual Studio environment. The one way to hand it another compiler is a
+              # make_global_settings CC entry, which gyp requires in every .gyp file of the
+              # build - so Node cannot carry it. patches/godotjs-gyp-win-clang-cl.patch adds
+              # a hook that reads GODOTJS_NODE_CLANG_CL, and the path goes in as an
+              # environment variable because it usually contains spaces.
+              # clang-cl only works when the runner builds for its own architecture: a cross
+              # build would also need --target=aarch64-windows-msvc, and gyp's hook only
+              # appends -m32/-m64.
+              # "Is this the runner's own architecture" cannot be asked with uname -m: on
+              # Windows-on-ARM runners Git Bash itself runs under emulation and reports
+              # x86_64 on an arm64 machine, which would silently take the cross branch.
+              # Visual Studio's environment names it correctly and vcvarsall has run by now;
+              # both its spelling (x64/arm64) and uname's are accepted.
               win_host_arch="${VSCMD_ARG_HOST_ARCH:-}"
               case "$win_host_arch" in
                 aarch64|arm64) win_host_arch=arm64 ;;
@@ -511,10 +424,9 @@ jobs:
                 case "$(printf '%s' "$clang_cl_path" | tr '[:upper:]' '[:lower:]')" in
                   *clang-cl.exe) clang_cl_path="${clang_cl_path%????}" ;;
                 esac
-                # gyp decides "is this clang-cl?" by that suffix, so a value that does
-                # not end in clang-cl leaves the build on cl.exe silently. A space in the
-                # path is fine (LLVM installs to C:\Program Files\LLVM\bin): gyp quotes
-                # the value the same way it quotes the cl.exe path it finds itself.
+                # gyp decides "is this clang-cl?" by that suffix; a value that does not end
+                # in clang-cl leaves the build on cl.exe silently. A space in the path is
+                # fine - gyp quotes the value the way it quotes the cl.exe path it finds.
                 case "$clang_cl_path" in
                   *clang-cl) ;;
                   *)
@@ -534,25 +446,15 @@ jobs:
                 echo "  Windows build cannot work here (see the note in the matrix)."
               fi
 
-              # gyp's ninja generator works out which Visual Studio to use by reading
-              # the registry, and on a runner that answer can come back empty even
-              # though Visual Studio is installed - configure then stops with
-              # "Could not locate Visual Studio installation." before compiling
-              # anything. clang-cl does not get around it: the headers, import
-              # libraries and Windows SDK still come from Visual Studio, and gyp is
-              # the one that runs vcvarsall.bat for every compile rule. So the path is
-              # handed to gyp instead (GYP_MSVS_OVERRIDE_PATH makes it skip the probe).
-              # V8's own build does exactly this: build/vs_toolchain.py and
-              # build/toolchain/win/setup_toolchain.py set GYP_MSVS_OVERRIDE_PATH
-              # themselves, because a VS 2017-or-newer install location is officially
-              # meant to be found through COM/vswhere rather than the registry.
-              # The developer environment step located Visual Studio with vswhere and
-              # ran vcvarsall.bat already, so the answer is in the job's environment:
-              # VSINSTALLDIR is the install root, VisualStudioVersion the major. That
-              # pair is handed to gyp because gyp cannot look it up itself - the copy
-              # vendored in Node (tools/gyp/pylib/gyp/MSVSVersion.py) has no vswhere
-              # support, only the registry probe and this override - and vcbuild.bat
-              # sets the same GYP_MSVS_VERSION after its own vcvarsall call.
+              # gyp works out which Visual Studio to use from the registry, and on a runner
+              # that can come back empty even with Visual Studio installed - configure then
+              # stops with "Could not locate Visual Studio installation". clang-cl does not
+              # avoid this: headers, import libraries and the SDK still come from Visual
+              # Studio, and gyp is what runs vcvarsall.bat per compile rule. So the location
+              # is handed to gyp instead (GYP_MSVS_OVERRIDE_PATH makes it skip the probe),
+              # from the values the developer-environment step already resolved with vswhere:
+              # the copy of gyp vendored in Node (tools/gyp/pylib/gyp/MSVSVersion.py) has no
+              # vswhere support, only the registry probe and this override.
               if [ -z "${VSINSTALLDIR:-}" ]; then
                 echo "The developer environment step exported no VSINSTALLDIR, so"
                 echo "vswhere found no Visual Studio with a C++ toolchain on this image."
@@ -580,12 +482,10 @@ jobs:
               } >> "$GITHUB_ENV"
               echo "gyp will use $vs_name at $vs_path"
 
-              # OpenSSL's assembler. configure only asks for nasm on x86/x64, and
-              # when it finds none it prints a warning and quietly builds OpenSSL
-              # without asm (configure.py turns a missing nasm into openssl_no_asm=1),
-              # which leaves this bundle different from Node's own Windows build and
-              # the log says nothing more than WARNING. So install it and refuse to
-              # continue if it still cannot be run.
+              # OpenSSL's assembler. configure only asks for nasm on x86/x64 and, when it
+              # finds none, prints one warning and builds OpenSSL without asm - a bundle
+              # that differs from Node's own Windows build, with nothing in the log but a
+              # WARNING. So install it and refuse to continue if it still cannot run.
               case "$NODE_ARCH" in
                 x86_64)
                   if command -v nasm >/dev/null 2>&1; then
@@ -606,22 +506,16 @@ jobs:
               ;;
             android)
               # gyp reads the cross toolchain from CC_target/CXX_target/AR_target/
-              # NM_target/READELF_target, and the NDK wrapper compilers already have
-              # the target and API level in their file names, so those variables are
-              # all configure needs. prepare_node_build.sh repeats the check and
-              # explains the same thing if a variable is missing. It also hands gyp the
-              # two Android-only variables (android_ndk_path, host_os), which upstream
-              # puts in GYP_DEFINES from ./android-configure; without them gyp stops
-              # with "Undefined variable android_ndk_path".
-              #
-              # The NDK has to be r29 or newer. Node 26 embeds V8 14.6, which uses
-              # std::atomic_ref (deps/v8/src/base/memcopy.h), and the NDK's libc++
-              # first implements it in r29 (clang 21): r26d (clang 17) and r28c
-              # (clang 19) leave __cpp_lib_atomic_ref commented out in <atomic>, and
-              # every V8 compile then fails with "no member named 'atomic_ref' in
-              # namespace 'std'" about ten minutes in. The images are behind that, so
-              # the check below names the sdkmanager package to install instead of
-              # letting the build die in V8; NODE_ANDROID_NDK overrides.
+              # NM_target/READELF_target, and the NDK wrapper compilers already carry the
+              # target and API level in their file names, so those variables are all
+              # configure needs (prepare_node_build.sh checks them again and says the same
+              # thing, and hands gyp the two Android-only variables android_ndk_path and
+              # host_os).
+              # The NDK has to be r29 or newer: Node 26 embeds V8 14.6, which uses
+              # std::atomic_ref, and the NDK's libc++ first implements it in r29. r26d and
+              # r28c fail that compile ten minutes in, so the check below names the package
+              # to install instead of letting the build die inside V8. NODE_ANDROID_NDK
+              # overrides.
               ndk="${NODE_ANDROID_NDK:-${ANDROID_NDK_LATEST_HOME:-}}"
               if [ -z "$ndk" ] && [ -d "${ANDROID_HOME:-}/ndk" ]; then
                 newest="$(ls -1 "${ANDROID_HOME}/ndk" | sort -V | tail -1)"
@@ -633,10 +527,10 @@ jobs:
                 echo "  sdkmanager --install 'ndk;29.0.14202488'"
                 exit 1
               fi
-              # "New enough" is decided by the standard library, not by a version
-              # string: the wrapper compiler is asked to compile std::atomic_ref. The
-              # same probe runs inside prepare_node_build.sh, so a machine that gets
-              # past here gets past there too.
+              # "New enough" is decided by the standard library, not by a version string:
+              # the wrapper compiler is asked to compile std::atomic_ref. The same probe
+              # runs inside prepare_node_build.sh, so a machine that gets past here gets
+              # past there too.
               case "$(uname -s)" in
                 Linux) host_tag=linux-x86_64 ;;
                 Darwin) host_tag=darwin-x86_64 ;;
@@ -670,15 +564,14 @@ jobs:
                 echo "AR_target=$ndk_bin/llvm-ar"
                 echo "NM_target=$ndk_bin/llvm-nm"
                 echo "READELF_target=$ndk_bin/llvm-readelf"
-                # The host toolset has to stay on the runner's compiler, or mksnapshot
-                # and torque are built as the Android architecture and cannot be run
-                # during the build (gyp reuses the target compiler unless CC_host and
-                # CXX_host say otherwise). Same for iOS below.
+                # The host toolset has to stay on the runner's compiler, or mksnapshot and
+                # torque are built as the Android architecture and cannot be run during the
+                # build (gyp reuses the target compiler unless CC_host and CXX_host say
+                # otherwise). Same for iOS below.
                 echo "CC_host=cc"
                 echo "CXX_host=c++"
-                # The bundle cannot be executed here, so the check stops after the
-                # link. That still proves the archives are complete and in the order
-                # link.txt claims.
+                # The bundle cannot be executed here, so the check stops after the link;
+                # that still proves the archives are complete and in the order link.txt says.
                 echo "NODE_VERIFY_CXX=$ndk_bin/${triple}-clang++"
                 echo "NODE_VERIFY_LINK_ONLY=1"
               } >> "$GITHUB_ENV"
@@ -686,16 +579,15 @@ jobs:
               "$ndk_bin/${triple}-clang++" --version | head -1
               ;;
             ios)
-              # gyp has no "ios" flavour, so Node would otherwise keep using the host
-              # toolchain and produce macOS objects. There is no wrapper compiler for
-              # iPhoneOS the way the NDK has one, and a compiler flag cannot be passed
-              # through CC_target as a bare string, so the wrappers that bake in the
-              # triple and the SDK path are generated by one script - the same one
-              # tools/test_apple_toolchain.sh checks against a stand-in SDK, so this
-              # step cannot silently drift from what is actually tested. The checkout of
-              # this repository in the build job lives under Scripts/, unlike in pick.
-              # NODE_VERIFY_LINK_ONLY: the bundle cannot be executed on a macOS runner
-              # if it was built for a device, so the check stops after the link.
+              # gyp has no "ios" flavour, so Node would keep using the host toolchain and
+              # produce macOS objects. There is no wrapper compiler for iPhoneOS the way the
+              # NDK has one and a flag cannot be passed through CC_target, so the wrappers
+              # that bake in the triple and the SDK come from tools/apple_toolchain.sh - the
+              # same script tools/test_apple_toolchain.sh checks against a stand-in SDK, so
+              # this cannot drift from what is actually tested. The repository checkout in
+              # this job lives under Scripts/, unlike in pick.
+              # NODE_VERIFY_LINK_ONLY: a bundle built for a device cannot be executed on a
+              # macOS runner, so the check stops after the link.
               xflags=()
               if [ -n "${CARGO_TARGET:-}" ]; then xflags+=(--rust-triple "$CARGO_TARGET"); fi
               if [ "${NODE_IOS_SIMULATOR:-}" = "true" ]; then xflags+=(--simulator); fi
@@ -716,17 +608,16 @@ jobs:
       - name: Fetch Node source
         run: |
           set -euo pipefail
-          # --retry because nodejs.org sits behind a CDN that occasionally answers a
-          # single request with a 503 or a truncated body; one of those would
-          # otherwise throw away a whole build.
+          # --retry: nodejs.org sits behind a CDN that occasionally answers a single
+          # request with a 503 or a truncated body, and one of those would otherwise throw
+          # away a whole build.
           curl -fL --retry 5 --retry-all-errors --connect-timeout 20 \
             -o node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}.tar.xz"
 
-          # The published SHA-256, from SHASUMS256.txt next to the tarball. Without
-          # this a damaged archive fails an hour later as a compile error in a file
-          # that has nothing to do with the download. The detached .asc signature is
-          # not checked: that needs Node's release signing keys, and the runner does
-          # not have them.
+          # The published SHA-256, from SHASUMS256.txt next to the tarball: a damaged
+          # archive otherwise fails an hour later as a compile error in a file that has
+          # nothing to do with the download. The detached .asc signature is not checked -
+          # that needs Node's release signing keys, which the runner does not have.
           curl -fL --retry 5 --retry-all-errors --connect-timeout 20 \
             -o SHASUMS256.txt "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt"
           expected="$(awk -v f="node-v${NODE_VERSION}.tar.xz" '$2==f{print $1; exit}' SHASUMS256.txt)"
@@ -764,28 +655,25 @@ jobs:
             printf -- '--clang-cl=%s\n' "$NODE_CLANG_CL_VERSION" >> args.txt
           fi
 
-          # Windows only, and only when the runner builds for its own architecture
-          # (see the toolchain step): the path that makes ninja use clang-cl is carried
-          # in GODOTJS_NODE_CLANG_CL, because it usually contains spaces.
+          # Windows only, and only when the runner builds for its own architecture (see
+          # the Toolchain step): the path that makes ninja use clang-cl is carried in
+          # GODOTJS_NODE_CLANG_CL because it usually contains spaces.
           if [ "$NODE_PLATFORM" = windows ]; then
-            # Neither compiler gets a C++ standard from Node's build under ninja:
-            # common.gypi puts it in msvs_settings' LanguageStandard when clang-cl is
-            # requested, and gyp marks that property MSBuild-only, so the ninja
-            # generator drops it. The compile line then carries no standard at all and
-            # the compiler's own default decides: cl.exe is C++14, which is what made
-            # ICU's headers fail to parse; clang-cl defaults to gnu++17, still short of
-            # the C++20 Node and V8 need. gyp's ninja generator reads CXXFLAGS (and
-            # CXXFLAGS_host for build-time tools) while writing the ninja files, which
-            # is where the flag belongs. Spelling matters: clang-cl ignores -std=c++20
-            # without complaining and honours /std:c++20.
+            # Under ninja neither compiler gets a C++ standard from Node's build: gyp puts
+            # it in msvs_settings' LanguageStandard, marks that MSBuild-only, and the ninja
+            # generator drops it. The compile line then carries no standard and the
+            # compiler's default decides - cl.exe is C++14, clang-cl gnu++17, and Node and
+            # V8 need C++20. gyp's ninja generator reads CXXFLAGS (and CXXFLAGS_host for
+            # build-time tools), so that is where the flag belongs; clang-cl honours
+            # /std:c++20 and ignores -std=c++20.
             export CXXFLAGS="/std:c++20"
             export CXXFLAGS_host="/std:c++20"
             echo "CXXFLAGS for gyp: $CXXFLAGS"
           fi
 
-          # One argument per line, comments dropped. Same rule as the args files.
-          # Written as a read loop because the macOS runner's /bin/bash is 3.2 and
-          # has no mapfile (that step failed with "mapfile: command not found").
+          # One argument per line, comments dropped (the args files' rule). A read loop
+          # rather than mapfile because the macOS image's /bin/bash is 3.2 and has no
+          # mapfile.
           NODE_ARGS=()
           while IFS= read -r node_arg; do
             NODE_ARGS+=("$node_arg")
@@ -794,57 +682,39 @@ jobs:
           python3 ./configure "${NODE_ARGS[@]}"
 
           # Windows only: check how the generated build files ask for the precompiled
-          # header. clang-cl compares the /Yc and /Yu header names as strings and drops
-          # both flags when they differ, so no .pch gets written and every later compile
-          # of that target reports "unable to read PCH file ... no such file or
-          # directory" - about 200 compiles and a minute later, with the real cause not
-          # mentioned anywhere. patches/godotjs-gyp-win-pch-path.patch is supposed to
-          # make the generator produce matching spellings; this checks that it did, and
-          # repairs and names anything that does not, so the log says which file and
-          # which flag instead of leaving it to the compiler two thousand targets later.
-          # This step runs inside the node source directory, and the repository was
-          # checked out into ./Scripts next to it, so the script is reached the same way
-          # as ../Scripts/prepare_node_build.sh above.
+          # header. clang-cl compares the /Yc and /Yu names as strings and drops both when
+          # they differ, so no .pch is written and every later compile of that target
+          # reports "unable to read PCH file" without naming the cause. Patches make the
+          # generator spell them alike; this checks that it worked and repairs what did not,
+          # naming the file and the flag.
           if [ "$NODE_PLATFORM" = windows ]; then
             python3 ../Scripts/tools/fix_windows_pch_flags.py out/Release
           fi
 
-          # /WHOLEARCHIVE:<lib> is how MSVC is told to keep everything in a static
-          # library, and node.gyp names those libraries where MSBuild writes them. Under
-          # ninja they are written under obj/ instead, so the first link that reaches one
-          # of them stops with "LNK1356: cannot find library `lib/zlib.lib'" - which, at
-          # [4222/4233], costs half an hour of compiling to find out. This reads the
-          # generated ninja files instead and prints every flag that names a library no
-          # build step produces. patches/godotjs-node-win-ninja-wholearchive-obj-paths.patch
-          # is what makes it pass.
+          # Windows only: /WHOLEARCHIVE:<lib> is how MSVC keeps everything in a static
+          # library, and node.gyp names those libraries where MSBuild writes them - under
+          # ninja they land in obj/ instead, so the link that first reaches one dies with
+          # "LNK1356: cannot find library" late in the build. This reads the generated
+          # ninja files and prints every flag naming a library no build step produces.
           if [ "$NODE_PLATFORM" = windows ]; then
             python3 ../Scripts/tools/check_wholearchive_paths.py out/Release
           fi
 
-          # No bundle is supposed to carry C++ debug information: nothing links against
-          # it or debugs these archives, and it is the largest thing inside them. The
-          # flags are taken out of Node's own build files in prepare_node_build.sh;
-          # this reads what configure generated instead of trusting that, because the
-          # flags come from four different files and a Node version that moves one
-          # would otherwise only show up as a bundle nobody can download.
+          # No bundle is supposed to carry C++ debug information (prepare_node_build.sh
+          # removes the flags from Node's build files). This checks what configure actually
+          # generated, so a Node version that moves a flag fails here instead of publishing
+          # a bundle nobody can download.
           python3 ../Scripts/tools/check_no_debug_info.py out/Release
 
-          # Torque writes the headers V8's own headers depend on, as one build step
-          # among thousands. Two things happen here:
-          #
-          #   * those files are generated on their own first and each one's size is
-          #     checked, so a generator that writes nothing fails in about a minute
-          #     and prints the command that writes the file, how long that command
-          #     line is, and what the generator did write. On Windows this caught a
-          #     generator that reported success while leaving
-          #     src/objects/torque-defined-classes-tq.inc at 0 bytes, which turned
-          #     into 13 "incomplete type" errors half an hour later; why that
-          #     happens is written up in prepare_node_build.sh and it is fixed by
-          #     patches/godotjs-torque-path-separator.patch.
-          #   * generating them here also means no compile can read one while torque
-          #     still has it open.
-          # The expected line counts are what a complete build produces; only the
-          # order of magnitude matters, so half of that is the floor.
+          # Torque generates the headers V8's own headers depend on, as one build step
+          # among thousands. Generating them here first, one at a time, does two things: a
+          # generator that writes nothing fails in about a minute and prints the command
+          # that writes the file, its length, and what the generator did write (on Windows
+          # this caught a run that reported success while leaving
+          # torque-defined-classes-tq.inc at 0 bytes - see prepare_node_build.sh and
+          # patches/godotjs-torque-path-separator.patch); and no compile can read one while
+          # torque still has it open. The expected line counts are what a complete build
+          # produces; only the order of magnitude matters, so half of that is the floor.
           set -o pipefail
           for torque_output in \
             "gen/torque-generated/src/objects/torque-defined-classes-tq.inc 600" \
@@ -890,21 +760,17 @@ jobs:
             fi
           done
 
-          # Build, keeping the log so a failure can be described without running the
-          # whole build again: on a Windows runner a rerun costs about half an hour.
-          # The log lives next to the build, not in $RUNNER_TEMP: on the Windows
-          # runner the GitHub variables hold backslash paths (D:\a\_temp), and a
-          # backslash inside a bash double-quoted string is not a separator, so the
-          # file could not be created at all and the report below printed nothing.
+          # Build, keeping the log so a failure can be described without running the whole
+          # build again (on a Windows runner a rerun costs about half an hour). The log
+          # lives next to the build, not in $RUNNER_TEMP: on Windows the GitHub variables
+          # hold backslash paths (D:\a\_temp), and a backslash inside a bash double-quoted
+          # string is not a separator, so the file could not be created at all.
           #
-          # Before the long build: the two things the later steps need that need
-          # nothing from it. Both take seconds, and finding either after 40 minutes
-          # of compiling costs a whole round.
-          #   * the commands the later steps call by name have to exist on this
-          #     runner (everything is reported at once, and sha256sum is deliberately
-          #     not on the list because macOS runners have no coreutils)
-          #   * the header install that packaging does, which reads config.gypi and
-          #     is where an installer or option change shows up
+          # Before the long build, the two cheap things the later steps need: the commands
+          # they call by name have to exist on this runner (all reported at once; sha256sum
+          # is deliberately off the list because macOS runners have no coreutils), and the
+          # header install packaging does, which reads config.gypi and is where an installer
+          # or option change shows up.
           missing_tools=()
           for tool in python3 find tr du awk sed grep tar gzip; do
             command -v "$tool" > /dev/null 2>&1 || missing_tools+=("$tool")
@@ -921,17 +787,16 @@ jobs:
           rm -rf "$header_check"
 
           ninja_log="$PWD/.ninja-build.log"
-          # -k 20 keeps going after the first failure. Failures in independent
-          # libraries (one archive, one link) are worth seeing in the same run: a
-          # Windows round costs about 40 minutes, and stopping at the first one means
-          # one bug discovered per round. The report below still starts from the
-          # earliest FAILED line.
+          # -k 20 keeps going after the first failure: independent failures (one archive,
+          # one link) are worth seeing in the same run, because a Windows round costs about
+          # 40 minutes and stopping at the first one discovers one bug per round. The report
+          # below still starts from the earliest FAILED line.
           if ninja -C out/Release -k 20 node 2>&1 | tee "$ninja_log"; then
             :
           else
-            # Printed plainly rather than inside a ::group::, because a collapsed
-            # group hides exactly the lines that matter. Nothing in here may cut the
-            # report short, so errexit stays off for its duration.
+            # Printed plainly rather than inside a ::group::, because a collapsed group
+            # hides exactly the lines that matter. Nothing in here may cut the report
+            # short, so errexit stays off for its duration.
             set +e
             echo "=== build failed: the facts that decide what to do next ==="
             echo "--- generator output an embedder header needs ---"
@@ -974,13 +839,11 @@ jobs:
             exit 1
           fi
 
-          # No object cleanup here, on purpose. On Linux Node's .a files are thin
-          # archives: they store the paths of their object files rather than their
-          # contents, so the package step has to read those .o files to build the fat
-          # archives that go into the bundle. Deleting them before Package makes ar
-          # fail with the archive's own name:
-          #   ar: .../out/Release/obj/libnode_base.a: No such file or directory
-          # The cleanup is a separate step, run after the bundle is verified.
+          # No object cleanup here, on purpose: on Linux Node's .a files are thin archives
+          # - they store the paths of their object files rather than their contents - so
+          # Package has to read those .o files to build the fat archives. Deleting them
+          # first makes ar fail with the archive's own name. The cleanup is a separate step
+          # after the bundle is verified.
           du -sh out/Release || true
           df -h . || true
 
@@ -994,11 +857,10 @@ jobs:
           fi
           if [ "$NODE_PLATFORM" = android ] || [ "$NODE_PLATFORM" = ios ]; then
             echo "cross build for $NODE_PLATFORM/$NODE_ARCH: skipping the host smoke test"
-            # The archives are the deliverable for a cross build, so say out loud that
-            # they were produced. They are not in out/Release itself: ninja writes a
-            # static library under out/Release/obj/<where its target lives>/, so a
-            # hard-coded out/Release/libnode.a is a false alarm after a perfectly good
-            # build. Look them up by name, the way package_node.sh does.
+            # The archives are the deliverable of a cross build, so say out loud that they
+            # exist. ninja writes a static library under out/Release/obj/<where its target
+            # lives>/, so a hard-coded out/Release/libnode.a would be a false alarm; look
+            # them up by name, the way package_node.sh does.
             for lib in libnode.a libv8_base_without_compiler.a; do
               found="$(find out/Release -name "$lib" -type f -print -quit)"
               if [ -z "$found" ]; then
@@ -1021,18 +883,15 @@ jobs:
           fi
 
       - name: Check the assembled OpenSSL objects reached the library
-        # Runs even when the build failed, because "is the archive complete?" is the
-        # first thing to know.
+        # Runs even when the build failed, because "is the archive complete?" is the first
+        # thing to know.
         #
-        # On Windows OpenSSL's hand-written assembly (nasm syntax .asm) is built by a
-        # gyp rule, and in a ninja file a rule's output only joins the target's
-        # objects when the rule says process_outputs_as_sources - Node's rules do not
-        # say it, so every .asm was assembled into a loose .obj that no archive ever
-        # contained. That looks healthy for 2000 targets and then fails at link time
-        # with unresolved symbols that only those files define (OPENSSL_cleanse,
-        # aesni_encrypt, OPENSSL_ia32cap_P, ...). Reading the archive's member list
-        # answers the question directly, however far the build got.
-        # See patches/godotjs-openssl-win-asm-outputs-as-sources.patch.
+        # On Windows OpenSSL's nasm-syntax .asm files are built by a gyp rule, and in a
+        # ninja file a rule's output only joins the target's objects when the rule says
+        # process_outputs_as_sources - Node's rules do not, so every .asm was assembled
+        # into a loose .obj no archive contained: healthy for 2000 targets, then unresolved
+        # symbols at link time. Reading the archive's member list answers the question
+        # directly. See patches/godotjs-openssl-win-asm-outputs-as-sources.patch.
         if: always()
         run: |
           # This step gates one thing: whether the nasm-built objects ended up inside
@@ -1047,11 +906,11 @@ jobs:
             echo "$ossl was not produced; the build did not get that far"
             exit 0
           fi
-          # lib.exe writes its options with a leading slash (/NOLOGO, /LIST), and the
-          # bash on the Windows runners rewrites an argument that starts with / into a
-          # path under its own install directory, so lib.exe was asked to open
-          # "C:\Program Files\Git\NOLOGO". MSYS2_ARG_CONV_EXCL tells that bash to leave
-          # the arguments as written; other shells ignore the variable.
+          # lib.exe writes its options with a leading slash (/NOLOGO, /LIST), and the bash
+          # on Windows runners rewrites an argument starting with / into a path under its
+          # own install directory, so lib.exe was asked to open
+          # "C:\Program Files\Git\NOLOGO". MSYS2_ARG_CONV_EXCL tells that bash to leave the
+          # arguments as written; other shells ignore the variable.
           libexe=lib.exe
           command -v lib.exe > /dev/null 2>&1 || libexe="${VCToolsInstallDir}bin/HostX64/x64/lib.exe"
           members="$PWD/.openssl-lib-members.txt"
