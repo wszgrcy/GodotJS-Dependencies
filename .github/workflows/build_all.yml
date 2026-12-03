@@ -25,33 +25,23 @@ on:
         default: node
 
 jobs:
-  # There is one version input: node_version. V8 is not asked for, because V8
-  # follows Node: the standalone v8_<ver>.zip is built at whichever V8 the chosen
-  # Node embeds (Node 26.13.1 embeds 14.6.202.34), which derive_v8 reads out of
-  # Node's own tag with tools/node_v8_version.sh. A release whose Node bundle carries
-  # one V8 and whose standalone bundle carries another is two engines to test for
-  # no benefit.
+  # One version input: node_version. V8 is not asked for, because V8 follows Node - the
+  # standalone v8_<ver>.zip is built at whichever V8 the chosen Node embeds (Node 26.13.1
+  # embeds 14.6.202.34), read out of Node's own tag by tools/node_v8_version.sh. A release
+  # whose Node bundle and standalone bundle carry different engines would be two engines to
+  # test for no benefit.
   #
-  # Default is runtime=node: the V8 bundle already exists from earlier releases, so
-  # the work here is the Node bundle. With runtime=both, derive_v8 also decides
-  # whether a standalone V8 bundle can be built at the derived version at all -
-  # these scripts build the 15.x packages (their extra gn arguments only exist
-  # there), so a Node version embedding an older V8 (26 -> 14.6) leaves the eight
-  # V8 jobs skipped with the reason printed, unless vars.FORCE_V8_PRE_15=true asks
-  # for a first attempt.
+  # derive_v8 also says whether the V8 build scripts can build that version at all (they
+  # cover the 14.x and 15.x packages); outside that range the eight V8 jobs skip with the
+  # reason printed, unless vars.FORCE_V8_PRE_15=true asks for an attempt. The default
+  # runtime is `node`, because the V8 bundles already exist from earlier releases.
   #
-  # What the standalone V8 bundle is for: today GodotJS links libv8_monolith.a on
-  # Android and iOS (`SCsub`), because upstream Node says Android is unsupported and
-  # does not cover iOS at all. That is a statement about upstream CI, not about what
-  # is possible - shipped third-party plugins do run Node on both mobile platforms -
-  # so this repo can cross-build libnode for Android and iOS as well. Both jobs are
-  # off until they have been run green (NODE_ANDROID / NODE_IOS). Desktop can use
-  # either runtime. The web export needs neither - GodotJS's web bridge (impl/web)
-  # runs inside the browser's own JavaScript engine.
-  #
-  # The individual build_v8_*.yml workflows still take a v8_version input, so an
-  # older V8 (13.5.119, 12.9.202.28, the last C++17 one 12.6.228.49) can still be
-  # built by hand; only this all-in-one workflow stopped asking for it.
+  # What the standalone V8 bundle is for: GodotJS links libv8_monolith.a on Android and iOS
+  # (`SCsub`), so those platforms can use either runtime; desktop can use either; the web
+  # export needs neither, because GodotJS's web bridge (impl/web) runs in the browser's own
+  # JavaScript engine. The per-platform build_v8_*.yml workflows still take a v8_version
+  # input, so an older V8 can still be built by hand - only this workflow stopped asking.
+  derive_v8:
   derive_v8:
     if: ${{ inputs.runtime != 'node' }}
     runs-on: ubuntu-latest
@@ -72,15 +62,13 @@ jobs:
           set -euo pipefail
           version="$(bash Scripts/tools/node_v8_version.sh "$NODE_VERSION")"
           echo "v8_version=$version" >> "$GITHUB_OUTPUT"
-          # These build scripts cover V8 14.x and 15.x. The extra gn arguments
-          # (v8_use_metagen and friends) only exist from 15 on, and nothing older
-          # than 14 has ever been built here, so anything below 14 is left to the
-          # individual build_v8_*.yml workflows, which still take a v8_version.
-          # A 14.x build needs a host libstdc++ from GCC 14: std::powl, called by
-          # src/objects/js-duration-format.cc, is not declared before libstdc++ 14
-          # (measured: g++-12 and g++-13 reject it, g++-14 and g++-15 accept it), so
-          # the two Linux jobs install g++-14 and 14.x is attempted rather than
-          # skipped. That was the reason the first 14.6 run failed.
+          # These build scripts cover V8 14.x and 15.x: the extra gn arguments
+          # (v8_use_metagen and friends) only exist from 15 on, and nothing older than 14
+          # has ever been built here, so anything below 14 is left to the individual
+          # build_v8_*.yml workflows, which still take a v8_version. A 14.x build needs a
+          # host libstdc++ from GCC 14 - std::powl, called by
+          # src/objects/js-duration-format.cc, is not declared before libstdc++ 14 - so the
+          # two Linux jobs install g++-14 and 14.x is attempted rather than skipped.
           if python3 - "$version" <<'PY'
           import sys
           sys.exit(0 if int(sys.argv[1].split('.')[0]) >= 14 else 1)
@@ -221,12 +209,11 @@ jobs:
 
   # Android Node is cross-compiled with the NDK (android arm64 and android x86_64;
   # android arm32 cannot be built on a 64-bit host - see the note in build_node.yml).
-  # Upstream does not support it (Node 26 removed its android configure helper), so
-  # the fixes are ours: patches/godotjs-zlib-android-cpufeatures.patch and
+  # Upstream does not support it, so the fixes are ours:
+  # patches/godotjs-zlib-android-cpufeatures.patch and
   # patches/godotjs-v8-trap-handler-host-toolset.patch. Both targets have gone through
-  # configure, ninja, package_node.sh and verify_node_bundle.sh with those scripts on a
-  # linux/x86_64 machine (NDK r29, API 28), so the platform is on by default and
-  # SKIP_ANDROID=true turns it off.
+  # configure, ninja, package_node.sh and verify_node_bundle.sh on a linux/x86_64 machine
+  # (NDK r29, API 28), so the platform is on by default; SKIP_ANDROID=true turns it off.
   node_android:
     if: ${{ inputs.runtime != 'v8' && vars.SKIP_ANDROID != 'true' }}
     uses: ./.github/workflows/build_node.yml
@@ -235,13 +222,12 @@ jobs:
       only: android
     secrets: inherit
 
-  # iOS as well: gyp has no ios flavour, so the toolchain is handed to configure as
-  # wrapper compilers (see node.ios_arm64.configure.txt for the three obstacles
-  # found in Node's own build machinery). The wrapper generation lives in
-  # tools/apple_toolchain.sh and tools/test_apple_toolchain.sh exercises it against a
-  # fake SDK on any machine, so the part that is not covered by a macOS runner here
-  # still has a repeatable check. SKIP_IOS=true turns the target off; SKIP_APPLE does
-  # too, because it needs a macOS runner.
+  # iOS as well: gyp has no ios flavour, so the toolchain reaches configure as wrapper
+  # compilers, generated by tools/apple_toolchain.sh - and checked on any machine against
+  # a stand-in SDK by tools/test_apple_toolchain.sh, so the part a macOS runner cannot
+  # cover here still has a repeatable test. See node.ios_arm64.configure.txt for what
+  # those wrappers have to work around. SKIP_IOS=true turns the target off; SKIP_APPLE
+  # does too, because it needs a macOS runner.
   node_ios:
     if: ${{ inputs.runtime != 'v8' && vars.SKIP_IOS != 'true' && vars.SKIP_APPLE != 'true' }}
     uses: ./.github/workflows/build_node.yml
@@ -404,14 +390,11 @@ jobs:
             echo "No lws/ artifacts, skipped"
           fi
 
-          # Node gets one archive per platform instead of one bundle like V8: the
-          # headers are shared, the libraries are not, and every platform's set is
-          # far bigger than the whole V8 bundle. The file name carries the platform
-          # so an engine build only downloads what it links. zstd rather than zip,
-          # because these are static libraries and deflate leaves most of the possible
-          # saving on the table for that kind of file: on the Linux bundle, zip gave
-          # 88 MB and zstd level 15 gave 66 MB for the same 358 MB of files, at about
-          # the same speed.
+          # Node gets one archive per platform instead of one bundle like V8: the headers
+          # are shared, the libraries are not, and each platform's set is far bigger than a
+          # whole V8 bundle. The name carries the platform so an engine build downloads only
+          # what it links. zstd rather than zip because these are static libraries and
+          # deflate leaves most of the possible saving on the table for that kind of file.
           shopt -s nullglob
           for platform_dir in staging/node/*.release staging/node/*_release; do
             [ -d "$platform_dir" ] || continue
@@ -459,13 +442,10 @@ jobs:
 
       - name: Create Release and Upload Assets
         # softprops/action-gh-release rather than gh written out by hand, for the same
-        # reason build_node.yml uses it: it updates whatever release already exists for
-        # the tag - which is the usual case, because a Node platform publishes itself as
-        # soon as it finishes and because re-running this workflow for a tag it already
-        # made is how it gets tested - and it replaces these files by name without
-        # touching assets another job put on the same release. The hand-written version
-        # also had to tell gh which repository it meant, because this step's working
-        # directory is not a git checkout (the repository sits in ./Scripts).
+        # reason build_node.yml uses it: it updates whatever release already exists for the
+        # tag - the usual case, since a Node platform publishes itself as soon as it
+        # finishes - and replaces these files by name without touching assets another job
+        # put there.
         #
         # prerelease is deliberately left out: when the tag's release already exists and
         # nothing is said about it, the action keeps whatever it was marked as.
