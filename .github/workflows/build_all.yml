@@ -408,9 +408,10 @@ jobs:
           # headers are shared, the libraries are not, and every platform's set is
           # far bigger than the whole V8 bundle. The file name carries the platform
           # so an engine build only downloads what it links. zstd rather than zip,
-          # because these are static archives full of symbol and debug records, and
-          # deflate leaves most of the possible saving on the table for that kind of
-          # data (on the Linux bundle: zip 88 MB, zstd level 15 66 MB).
+          # because these are static libraries and deflate leaves most of the possible
+          # saving on the table for that kind of file: on the Linux bundle, zip gave
+          # 88 MB and zstd level 15 gave 66 MB for the same 358 MB of files, at about
+          # the same speed.
           shopt -s nullglob
           for platform_dir in staging/node/*.release staging/node/*_release; do
             [ -d "$platform_dir" ] || continue

@@ -15,7 +15,8 @@
 #
 # It does the same steps in the same order as the job: unpack the release tarball,
 # hand the committed node.<platform>.<arch>.configure.txt to
-# prepare_node_build.sh, configure, ninja, package_node.sh, verify_node_bundle.sh.
+# prepare_node_build.sh, configure, check_no_debug_info.py, ninja, package_node.sh,
+# verify_node_bundle.sh.
 # The one thing it cannot copy is the compiler: the jobs pin their own toolchain,
 # so a machine with a different GCC proves the scripts and the bundle, not the pin.
 # Expect about 25 minutes for a full build on 16 cores and roughly 300 MB out.
@@ -221,6 +222,7 @@ if [ "$reuse_build" -eq 0 ]; then
     done < <(flags "$build/args.txt")
     printf 'configure %s\n' "${node_args[*]+${node_args[*]}}"
     python3 ./configure ${node_args[@]+"${node_args[@]}"}
+    python3 "$repo/tools/check_no_debug_info.py" out/Release
     ninja -C out/Release node
   )
   echo "local_node_job_check: ninja finished in $(( $(date +%s) - started ))s"

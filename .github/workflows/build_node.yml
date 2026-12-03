@@ -210,11 +210,11 @@ jobs:
       # 19 here if the download size starts to matter more than the extra minute.
       RELEASE_ZSTD_LEVEL: 15
       # Stop before uploading an asset GitHub would reject: one release file may not
-      # pass 2 GB. Every bundle carries C++ debug information - Windows and macOS by
-      # Node's own default, Linux through node.extra_26.x.linux.configure.txt, which
-      # is switched off because it measures 2.97 GB packed. The macOS asset is at
-      # 1.7 GB, so there is little room, and the failure should not be discovered by
-      # the upload after a two-hour build.
+      # pass 2 GB. Nothing here should come close to that - no platform compiles C++
+      # debug information any more (prepare_node_build.sh takes it out of Node's build
+      # files and tools/check_no_debug_info.py proves it after configure), and the
+      # Linux bundle packs to tens of megabytes - so an asset that reaches this number
+      # means the debug information came back or something else went wrong early.
       RELEASE_ASSET_MAX_MB: 1900
       # Bionic API level the NDK wrappers target. 28 matches the minimum the Godot
       # Android export templates use.
@@ -821,6 +821,14 @@ jobs:
             python3 ../Scripts/tools/check_wholearchive_paths.py out/Release
           fi
 
+          # No bundle is supposed to carry C++ debug information: nothing links against
+          # it or debugs these archives, and it is the largest thing inside them. The
+          # flags are taken out of Node's own build files in prepare_node_build.sh;
+          # this reads what configure generated instead of trusting that, because the
+          # flags come from four different files and a Node version that moves one
+          # would otherwise only show up as a bundle nobody can download.
+          python3 ../Scripts/tools/check_no_debug_info.py out/Release
+
           # Torque writes the headers V8's own headers depend on, as one build step
           # among thousands. Two things happen here:
           #
@@ -1196,11 +1204,10 @@ jobs:
           asset_bytes="$(wc -c < "$asset" | tr -d ' ')"
           if [ "$asset_bytes" -gt "$((RELEASE_ASSET_MAX_MB * 1000 * 1000))" ]; then
             echo "$asset is $((asset_bytes / 1000 / 1000)) MB, over the $RELEASE_ASSET_MAX_MB MB limit for one release asset." >&2
-            echo "  Options: set RELEASE_ZSTD_LEVEL to 19, or stop building debug" >&2
-            echo "  information - on Linux by commenting --debug-symbols back out of" >&2
-            echo "  Scripts/node.extra_26.x.linux.configure.txt, whose header says what" >&2
-            echo "  the other platforms do by default - or publish the debug information" >&2
-            echo "  separately from the archives." >&2
+            echo "  Options: set RELEASE_ZSTD_LEVEL to 19, or find out why this" >&2
+            echo "  bundle carries debug information after all - prepare_node_build.sh" >&2
+            echo "  takes it out of Node's build files and" >&2
+            echo "  Scripts/tools/check_no_debug_info.py checks that it did." >&2
             exit 1
           fi
           # nodejs.org ships SHASUMS256.txt next to its tarballs for the same reason

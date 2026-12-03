@@ -47,9 +47,16 @@
 #      without it - so a bundle built on the wrong machine silently behaves differently
 #      from Node's. Here it either fails the build or says out loud that it is off.
 #
+#   7. Takes C++ debug information out of every platform's build. Nothing downstream
+#      reads it (the bundles are static libraries that only ever get linked), and it is
+#      by far the largest thing in them.
+#
 # Environment:
 #   NODE_KEEP_NO_RTTI=1    leave -fno-rtti alone
 #   NODE_KEEP_RDYNAMIC=1   leave -rdynamic alone
+#   NODE_KEEP_DEBUG_INFO=1 leave the debug-information flags alone; the published
+#                          bundle then measures gigabytes and is not what the engine
+#                          build downloads
 #   NODE_TEMPORAL=off      build without Temporal. Only for a platform whose Rust
 #                          target cannot be built on this machine (for example before
 #                          cargo has an Android NDK linker configured).
@@ -770,6 +777,135 @@ if count:
     print(f'prepare_node_build: patched toolchain.gypi: {count} x -rdynamic removed')
 else:
     print('prepare_node_build: toolchain.gypi needs no -rdynamic patch')
+PY
+fi
+
+# --- no C++ debug information in the shipped archives ---------------------------
+# Debug information is the table a debugger reads to turn machine code back into file,
+# line and variable name. Nothing reads it when linking and nothing reads it at run
+# time, so these bundles carry it for no benefit while it costs more than the code
+# does. Measured on 26.13.1 linux x86_64: a build whose objects all carry it is 17.6 GB
+# unpacked and 2.97 GB packed, over the 2 GB limit for one GitHub release file, where
+# the same build without is 0.36 GB unpacked - one object, isolate.o, is 0.5 MB or
+# 28.7 MB depending on the flag. It has to go before anything compiles, because the
+# archives are assembled out of the objects that already carry it.
+#
+# Three platforms ask for it, and no single flag covers all of them:
+#
+#   Windows   common.gypi gives MSVC and clang-cl /Z7 (CodeView inside every .obj),
+#             and nasm does the same for OpenSSL's assembly with -g.
+#   macOS/iOS gyp reads GCC_GENERATE_DEBUGGING_SYMBOLS with a default of on, so Node,
+#             V8 and every dep are compiled with -gdwarf-2.
+#   Linux     nothing at the top level, but deps/uv and deps/cares each add -g.
+#
+# What is left afterwards is what every platform already shipped: the symbol tables the
+# linker needs, no debug records.
+if [ "${NODE_KEEP_DEBUG_INFO:-0}" = "1" ]; then
+  echo "prepare_node_build: NODE_KEEP_DEBUG_INFO=1 - this bundle carries C++ debug"
+  echo "  information and is gigabytes big; do not publish it as the engine's bundle."
+else
+python3 - "$NODE_SRC" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+
+# A compiler flag on a line of its own; nasm uses the same shape for its own "write
+# debug information into the object" flag.
+G_LINE = r"^[ \t]*'-g',\n"
+
+# (file, pattern, replacement, must exist). Each one is applied when it still matches;
+# a file that was already patched simply does not match, and the checks below the loop
+# decide whether that was luck.
+RULES = [
+    ('common.gypi',
+     r"'DebugInformationFormat': 1,",
+     "'DebugInformationFormat': 0,",
+     True),
+    # libuv names -g twice: once inside an xcode_settings list, once as its own line.
+    ('deps/uv/uv.gyp', r"'OTHER_CFLAGS': \[ '-g', ", "'OTHER_CFLAGS': [ ", True),
+    ('deps/uv/uv.gyp', G_LINE, "", True),
+    ('deps/cares/cares.gyp', G_LINE, "", True),
+]
+
+# gyp reads GCC_GENERATE_DEBUGGING_SYMBOLS with a default of on, and that is what puts
+# -gdwarf-2 into every object on macOS and iOS. Node's Release configuration already
+# has an xcode_settings block for the optimisation level, so the setting goes beside it.
+AppleDebugSetting = (
+    r"'GCC_GENERATE_DEBUGGING_SYMBOLS': 'NO'",
+    r"('GCC_OPTIMIZATION_LEVEL': '3',[^\n]*)\n(?! *'GCC_GENERATE_DEBUGGING_SYMBOLS')",
+    r"\1\n          'GCC_GENERATE_DEBUGGING_SYMBOLS': 'NO',")
+# OpenSSL's assembly is only assembled where assembly is used (the mobile args files
+# pass --openssl-no-asm) and the fips variants only by a fips build, so a missing file
+# here is normal; a present one is still cleaned up.
+ASM_RULES = [
+    'deps/openssl/openssl_asm.gypi',
+    'deps/openssl/openssl_asm_avx2.gypi',
+    'deps/openssl/openssl-fips_asm.gypi',
+    'deps/openssl/openssl-fips_asm_avx2.gypi',
+]
+for name in ASM_RULES:
+    RULES.append((name, G_LINE, "", False))
+
+changed = []
+absent, anchor, added = AppleDebugSetting
+common = root / 'common.gypi'
+text = common.read_text(encoding='utf-8')
+if not re.search(absent, text):
+    new, hits = re.subn(anchor, added, text)
+    if not hits:
+        raise SystemExit("prepare_node_build: common.gypi no longer has the Release "
+                         "xcode_settings this setting is added to; look at it instead "
+                         "of shipping a bundle that is fifty times too big.")
+    common.write_text(new, encoding='utf-8')
+    changed.append('common.gypi (GCC_GENERATE_DEBUGGING_SYMBOLS)')
+
+for rel, pattern, replacement, required in RULES:
+    path = root / rel
+    if not path.exists():
+        if required:
+            raise SystemExit(f'prepare_node_build: {rel} is not there, so debug '
+                             f'information cannot be taken out of it')
+        continue
+    text = path.read_text(encoding='utf-8')
+    new, hits = re.subn(pattern, replacement, text, flags=re.M)
+    if hits:
+        path.write_text(new, encoding='utf-8')
+        changed.append(f'{rel} ({hits})')
+
+# Then check the result rather than the input: "already patched" passes, while a flag
+# this version moved somewhere else still stops the build here instead of doubling the
+# size of the upload.
+NOT_LEFT = [         # (file, pattern that must find nothing, what to say when it does)
+    ('common.gypi', r"'DebugInformationFormat': [1-9]",
+     'still asks MSVC and clang-cl for debug information'),
+    ('deps/uv/uv.gyp', r"'-g'", 'libuv still asks for -g'),
+    ('deps/cares/cares.gyp', r"'-g'", 'c-ares still asks for -g'),
+]
+for name in ASM_RULES:
+    NOT_LEFT.append((name, r"'-g'", 'the OpenSSL assembly rule still asks nasm for -g'))
+
+problems = []
+for rel, pattern, why in NOT_LEFT:
+    path = root / rel
+    if path.exists() and re.search(pattern, path.read_text(encoding='utf-8'), flags=re.M):
+        problems.append(f'{rel}: {why}')
+if not re.search(r"'GCC_GENERATE_DEBUGGING_SYMBOLS': 'NO'",
+                 (root / 'common.gypi').read_text(encoding='utf-8')):
+    problems.append('common.gypi: no GCC_GENERATE_DEBUGGING_SYMBOLS setting, so the gyp '
+                    'default of on still adds -gdwarf-2 on macOS and iOS')
+if problems:
+    raise SystemExit(
+        'prepare_node_build: debug information is still switched on somewhere:\n  '
+        + '\n  '.join(problems)
+        + '\n  This Node version moved the flags: update the block above rather than '
+          'publish a bundle that is fifty times too big.')
+
+if changed:
+    print('prepare_node_build: debug information removed from ' + ', '.join(changed))
+else:
+    print('prepare_node_build: debug information already removed from every build file')
 PY
 fi
 

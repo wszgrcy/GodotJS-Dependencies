@@ -128,6 +128,17 @@ startup from next to the executable, or from the path in `GODOTJS_ICU_DATA`. It 
 taken from the V8 checkout: `third_party/icu/common/` on desktop, and
 `third_party/icu/android/` / `third_party/icu/ios/` on mobile (about 10 / 9 / 6 MB).
 
+No bundle carries C++ debug information. Node's build asks for it on Windows (`/Z7`
+from `common.gypi`, and nasm for OpenSSL's assembly), on macOS and iOS (gyp reads
+`GCC_GENERATE_DEBUGGING_SYMBOLS` with a default of on, so every object is compiled with
+`-gdwarf-2`) and - for libuv and c-ares - on Linux too. `prepare_node_build.sh` takes
+all of those out of Node's build files and `tools/check_no_debug_info.py` re-reads the
+generated ninja files to confirm nothing asks for it any more. Debug information is
+only what a debugger reads to map machine code back to source: nothing reads it when
+linking these archives or running them, and it costs more than the code does - with it,
+one platform's bundle is tens of times too big to be a GitHub release asset at all. An
+internal build that really wants it sets `NODE_KEEP_DEBUG_INFO=1`.
+
 
 ## Windows Toolset
 
