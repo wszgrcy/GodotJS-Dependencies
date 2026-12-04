@@ -1,5 +1,7 @@
 # GodotJS-Dependencies
-Workflows to build all dependencies of GodotJS (v8, node and libwebsockets).
+Workflows to build all dependencies of GodotJS (node and libwebsockets). V8 is not
+built here on its own: it comes inside the Node package, so a release carries no
+standalone V8 archive.
 
 
 - https://github.com/actions/runner-images
@@ -9,38 +11,22 @@ Workflows to build all dependencies of GodotJS (v8, node and libwebsockets).
 
 ## One version input: `node_version`
 
-`build_all.yml` asks for a Node version and nothing else. V8 is not asked for,
-because V8 follows Node: the standalone `v8_<ver>.zip` is built at whichever V8 the
-chosen Node embeds, read out of Node's own tag by `tools/node_v8_version.sh`
-(Node 26.13.1 -> V8 14.6.202.34, and that number does exist as a tag in the V8
-repository). Shipping a release whose Node bundle carries one V8 and whose
-standalone bundle carries another would mean two engines to test for no benefit.
+`build_all.yml` asks for a Node version and nothing else. There is no V8 version to
+choose and no separate V8 package: Node carries V8 inside its own source tree, so the
+Node bundle already holds the V8 headers and libraries an engine build links against.
+What ships with a release is whichever V8 the chosen Node embeds (Node 26.13.1 ->
+V8 14.6.202.34); `tools/node_v8_version.sh` prints that number, read out of Node's own
+tag, for anyone who needs it without building anything.
 
-| | `v8_<ver>.zip`, one monolith per platform | `node_<ver>_<platform>.<arch>.zip`, 36 archives + headers |
-|---|---|---|
-| Android | today's default: GodotJS links `libv8_monolith.a` | arm64 and x86_64, cross-built with NDK r29 (`SKIP_ANDROID=true` turns them off); arm32 needs a 32-bit ARM build machine (V8 refuses that cross build), see `node.android_arm32.configure.txt` |
-| iOS | today's default: same | `arm64` against the iPhoneOS SDK, plus `x86_64` for the iPhone simulator: Godot builds the simulator as `arch=x86_64 simulator=yes`, so the bundle carries that name even though no iOS device has an x86 CPU (`SKIP_IOS=true` turns both off). The simulator bundle has no Temporal API: Rust publishes no standard library for `x86_64-apple-ios-sim`, so there is no compiler for it. The wrapper compilers come from `tools/apple_toolchain.sh`, and `tools/test_apple_toolchain.sh` checks them on any machine against a stand-in SDK. iOS forbids executable memory, so an embedder must start Node with JIT disabled |
-| Linux, macOS, Windows | still usable, and what the engine links today | Linux x86_64 and arm64, macOS arm64 plus x86_64 (cross-built on the arm64 runner), Windows x86_64 and arm64 (GitHub's arm64 Windows runner); `SKIP_WINDOWS=true` / `SKIP_APPLE=true` turn them off |
-| Web export | not needed | not needed: GodotJS's web bridge (`impl/web`) runs inside the browser's own JavaScript engine |
+| Platform | `node_<ver>_<platform>.<arch>.zip`, 36 archives + headers |
+|---|---|
+| Android | arm64 and x86_64, cross-built with NDK r29 (`SKIP_ANDROID=true` turns them off); arm32 needs a 32-bit ARM build machine (V8 refuses that cross build), see `node.android_arm32.configure.txt` |
+| iOS | `arm64` against the iPhoneOS SDK, plus `x86_64` for the iPhone simulator: Godot builds the simulator as `arch=x86_64 simulator=yes`, so the bundle carries that name even though no iOS device has an x86 CPU (`SKIP_IOS=true` turns both off). The simulator bundle has no Temporal API: Rust publishes no standard library for `x86_64-apple-ios-sim`, so there is no compiler for it. The wrapper compilers come from `tools/apple_toolchain.sh`, and `tools/test_apple_toolchain.sh` checks them on any machine against a stand-in SDK. iOS forbids executable memory, so an embedder must start Node with JIT disabled |
+| Linux, macOS, Windows | Linux x86_64 and arm64, macOS arm64 plus x86_64 (cross-built on the arm64 runner), Windows x86_64 and arm64 (GitHub's arm64 Windows runner); `SKIP_WINDOWS=true` / `SKIP_APPLE=true` turn them off |
+| Web export | not needed: GodotJS's web bridge (`impl/web`) runs inside the browser's own JavaScript engine |
 
-Two consequences of V8 following Node, both deliberate:
-
-- **No standalone Windows bundle while Node's V8 is below 15.7.112.1.** MSVC cannot
-  build V8 below that version (see "Windows needs V8 15.7.112.1 or newer" below), so
-  the two `v8_windows_*` jobs skip themselves and Windows desktop takes its runtime
-  from the Node bundle. The `derive_v8` job prints the reason into the log.
-- Older V8 versions are not lost. Each `build_v8_*.yml` workflow still takes a
-  `v8_version` input of its own, which is how 13.5.119 or the last C++17-compatible
-  one (12.6.228.49) are still built on request.
-
-`runtime` (**default `node`**) picks one runtime when the other is not wanted. The
-V8 bundle already exists from earlier releases, so a normal release builds the Node
-bundle; `both` additionally rebuilds V8, and `derive_v8` then decides whether a
-standalone bundle is buildable at the derived version at all (these scripts build
-the 15.x packages, so a Node version embedding V8 14.x leaves those eight jobs
-skipped with the reason in the log; `FORCE_V8_PRE_15=true` forces an attempt).
-`vars.SKIP_WINDOWS` and
-`vars.SKIP_APPLE` apply to both runtimes the same way.
+`vars.SKIP_WINDOWS`, `vars.SKIP_APPLE`, `vars.SKIP_ANDROID` and `vars.SKIP_IOS` switch
+those platform groups off.
 
 The Node Linux jobs pin `CC=gcc-13` / `CXX=g++-13` and check the standard library
 version before compiling. Node 26 needs GCC >= 13.2 *or* Clang >= 19.1, and its V8
@@ -50,7 +36,7 @@ on). A newer clang paired with libstdc++ 12 headers therefore fails deep inside
 `src/heap/cppgc`, half an hour into the build - so the pair is fixed and asserted
 instead of left to whatever the image happens to resolve.
 
-The eleven `lws_*` jobs ignore `runtime` and always build. libwebsockets is not a JS
+The eleven `lws_*` jobs always build. libwebsockets is not a JS
 runtime: GodotJS uses it as the WebSocket transport for the debugger connection,
 because Godot's own `modules/websocket` cannot finish the handshake with Chrome
 DevTools (see the `JSB_WITH_LWS` note in GodotJS's `SCsub`). The engine turns that
@@ -62,11 +48,9 @@ and does not fail it.
 
 ## V8 versions
 
-`build_all.yml` no longer takes a V8 version at all: it builds the V8 that the
-selected Node embeds (V8 14.6.202.34 for Node 26.13.1). When a V8 bundle is built
-on its own through `build_v8_*.yml`, the version in use is **15.7.112.12**, which
-is also what GodotJS's `SCsub` pins today. Windows cannot be built below
-15.7.112.1, see "Windows needs V8 15.7.112.1 or newer" below.
+The V8 in a release is the one the selected Node embeds: 14.6.202.34 for Node 26.13.1.
+Nothing here is built from the V8 repository on its own, so there is no V8 version to
+pick and no V8 archive to download.
 
 What a build here costs the embedder depends on the V8 version:
 
@@ -77,28 +61,23 @@ What a build here costs the embedder depends on the V8 version:
 
 `12.7.224.1` added `#error "C++20 or later required."` to
 `include/v8config.h`, and Godot compiles its modules with `-std=gnu++17`, so
-anything from 12.7 up forces the module onto C++20. `12.6.228.49` is kept in the
-version list as the last C++17-compatible option.
-
-See [docs/v8-15.md](docs/v8-15.md) for what changes when building 15.x: four
-extra gn args, ELF CREL, a newer libstdc++ on Linux, and what has not been
-verified yet.
+anything from 12.7 up forces the module onto C++20 - and every V8 that ships in a
+Node bundle here is well past that mark.
 
 
 ## Node versions
 
-The default is **26.13.1** (Active LTS). Node embeds V8 itself, so a Node bundle
-is an alternative to the V8 bundle, not an addition to it: Node 26.13.1 ships
-V8 14.6.202.34, and no published Node release carries a 15.x V8.
+The default is **26.13.1** (Active LTS). Node embeds V8 itself, so the Node bundle is
+where an engine build gets V8: Node 26.13.1 ships V8 14.6.202.34.
 
-Unlike the V8 bundle, Node is desktop-first in upstream's eyes: `BUILDING.md` says
+Node is desktop-first in upstream's eyes: `BUILDING.md` says
 Android is unsupported and does not cover iOS. That is about upstream's CI - shipped
 third-party plugins do run Node on both - so this repo cross-builds both mobile
 targets too, with the toolchain handed over as wrapper compilers and a link-only
 bundle check because there is no device to run on (`docs/node-26.md` section 6).
 Neither has been compiled here yet, so both jobs stay off by default. One Node
-release is also far bigger: about 67 MB compressed per platform, 36 archives instead
-of one, six of which must be linked with `--whole-archive`. To keep the download
+release is also far bigger: about 67 MB compressed per platform, 36 archives,
+six of which must be linked with `--whole-archive`. To keep the download
 per engine build reasonable, Node is released as **one asset per platform**
 (`node_<version>_<platform>.<arch>.zip`) instead of one bundle with every
 platform inside.
@@ -110,23 +89,15 @@ initialise and shut down Node in, and what has not been verified.
 
 ## Bundle contents
 
-`v8_<version>.zip` contains `v8/include/` plus one `v8/<platform>.<arch>.release/`
-directory per platform. The headers are copied by the Linux x86_64 job: they are
-identical for every platform, and that is the one job `publish` can never skip
-(`vars.SKIP_WINDOWS` and `vars.SKIP_APPLE` can skip the others).
-
 `node_<version>_<platform>.<arch>.zip` contains `node/include/` (Node's own header
 install: `node.h`, `v8.h`, `uv.h`, `cppgc/`, `openssl/`) plus one
 `node/<platform>.<arch>.release/` directory with the archives, `link.txt` (which
 archives, in which order, which ones whole-archive) and `manifest.json`.
 
-Each platform directory also carries `icudtl.dat`. ICU is built with
-`icu_use_data_file = true`, so its language resources live in that file instead of
-inside the monolith: without it `Intl.*` is broken and
-`Date.prototype.toLocaleDateString` aborts the process. GodotJS loads the file at
-startup from next to the executable, or from the path in `GODOTJS_ICU_DATA`. It is
-taken from the V8 checkout: `third_party/icu/common/` on desktop, and
-`third_party/icu/android/` / `third_party/icu/ios/` on mobile (about 10 / 9 / 6 MB).
+The ICU language data is compiled into the ICU archives, so a bundle carries no
+`icudtl.dat` and the engine loads no data file at startup; `manifest.json` says
+`"icu_data": "compiled-in"`. `Intl.*` and `Date.prototype.toLocaleDateString` work
+out of the box.
 
 No bundle carries C++ debug information. Node's build asks for it on Windows (`/Z7`
 from `common.gypi`, and nasm for OpenSSL's assembly), on macOS and iOS (gyp reads
@@ -160,53 +131,6 @@ Why **windows_x86_64_release** does not follow the same naming rules?
 > it'll fail if the path contains '.' or any other characters invalid as variable name
 > detect and rename them for better compatibility
 
-
-# V8 15.x and newer
-
-V8 15 needs a few extra build settings that the older versions we build do not
-understand, so they live in `v8.extra_15.x.args.gn` instead of the per-platform
-`v8.<platform>_<arch>.args.gn` files (gn rejects args a version does not
-declare). `prepare_v8_build.sh` appends that file for you, and does one more
-thing:
-
-```sh
-bash prepare_v8_build.sh <v8_source_dir> <args_gn_path> <v8_version>
-```
-
-It also turns ELF CREL relocations off in `//build/config/compiler/BUILD.gn`.
-Since V8 15 the build asks the assembler for CREL whenever lld is used, but
-only lld can read them back: a `libv8_monolith.a` built that way cannot be
-linked with GNU binutils, and `g++` fails with
-`error in libv8_monolith.a(...)(.eh_frame); no .eh_frame_hdr table will be
-created`. Turning CREL off costs a little link time and keeps the library
-usable with the toolchain everyone already has. If you want CREL back (smaller
-archive, faster link) run the script with `V8_KEEP_CREL=1`, and then link the
-result with `-fuse-ld=lld` — GNU `nm`, `objdump`, `ar` and `objcopy` cannot read
-the archive either.
-
-The Linux jobs install `g++-14` for V8 14 and newer. The source needs two things
-libstdc++ only declares in a newer compiler:
-`std::hardware_destructive_interference_size` (from GCC 12; a `static_assert` in
-`src/heap/mutable-page.cc`) and `std::powl` (from GCC 14; called by
-`src/objects/js-duration-format.cc`). Measured on that call: g++-12 and g++-13
-fail with `no member named 'powl' in namespace 'std'`, g++-14 and g++-15 compile
-it. `ubuntu-24.04` ships GCC 13, so `g++-14` goes in next to it, and clang
-automatically uses the newest GCC installation it finds, so no `cc`/`cxx` args
-are needed. What the newer image costs is the C library floor - `use_sysroot`
-is off, so the archives inherit the runner's glibc (2.39 on 24.04).
-
-Two things to know when embedding a 15.x build:
-
-- Compile the embedder as **C++20** (`include/v8config.h` errors out otherwise).
-- On Linux/Apple, link **`-latomic`**. V8 15 does 128-bit compare-exchanges on
-  values that are only 8-byte aligned, so the compiler emits a call to
-  `__atomic_compare_exchange` instead of a `cmpxchg16b` instruction, and that
-  function lives in libatomic. A 12.x library has no such reference.
-
-The Linux x86_64 build of 15.7.112.12 was verified locally with ICU on:
-`libv8_monolith.a` links with plain `g++ -std=c++20 ... -lv8_monolith -latomic`, and
-the resulting program runs JavaScript, `Intl.NumberFormat`, `toLocaleDateString`
-and a `\p{Script=Han}` regex. See [docs/v8-15.md](docs/v8-15.md).
 
 ## Windows on ARM
 
@@ -351,56 +275,6 @@ simulator but not that triple - so there is no rustc that can compile Temporal f
 it. The device bundle keeps Temporal; only the simulator bundle lacks that one JS
 API.
 
-## Windows needs V8 15.7.112.1 or newer, plus `v8_use_metagen = false`
-
-The MSVC standard library implements `std::atomic<T>` with `alignas(sizeof(T))`,
-and under the Microsoft C++ ABI a required alignment cannot be lowered again by
-`#pragma pack`. V8's `Map` holds `std::atomic` bit fields, so the `pack(1)`
-`ExtendedMap` — which deliberately leaves `kTaggedSize - 1` bytes of tail padding
-for its subclasses — comes out 44 bytes wide while its fields stop at 41. Linux
-and macOS are unaffected because their standard library's atomics carry no such
-alignment requirement.
-
-The same mismatch bites in two places, and one V8 version bump does not cover
-both:
-
-1. **Torque's generated layout assertions.** Building 15.6.75.19 for Windows fails
-   with `static_assert(kFlagsOffset == offsetof(JSInterceptorMap, flags_))`
-   evaluating to `44 == 41`. Upstream fixed this in `99ebeac9c548e36f9e18658097df0b6c42b1c71c`,
-   "[torque] Fix C++ object layout assertions for MSVC STL" (bug 531344950, also
-   nodejs/node#65161); the first release branch carrying it is 15.7.112, which is
-   why the default `v8_version` is `15.7.112.12` rather than `15.6.75.19`.
-2. **Metagen's layout extraction.** From 15.7 metagen reads the object layout out
-   of the C++ headers with libclang, and it requires `sizeof(class)` to equal the
-   end of the class's fields, so it aborts on the same class:
-   `[metagen] layout extraction failed: v8::internal::ExtendedMap: fields end at
-   41, class size is 44`. That check is still strict on current upstream, and
-   `ExtendedMap` is unchanged through 15.9, so **no newer version fixes this**.
-   The Windows jobs therefore pass `v8_use_metagen = false`, which takes the old
-   Torque path — the one upstream's fix covers. This is a supported configuration,
-   not a workaround of our own: upstream keeps two bots on it
-   (`debug_x64_no_metagen` and `torque_compare` in `infra/mb/mb_config.pyl`), and
-   `BUILD.gn` asserts that `v8_verify_torque_generation_invariance` requires it.
-
-Both Windows jobs gate the flag on the version, because `v8_use_metagen` does not
-exist before 15.7 and gn rejects an assignment to an unknown argument.
-
-The flag is transitional and upstream intends to retire Torque's layout path
-eventually (`tools/metagen/metagen.py` carries a TODO to that effect). Remove the
-`v8_use_metagen = false` lines from both Windows jobs once metagen can represent
-the tail gap — either an annotation for fixed tail padding appears, or
-`ExtendedMap` stops leaving the 3 bytes. Until then, expect to re-check this on
-every V8 version bump.
-
-Going from 15.6 to 15.7 moves 8 files in `include/` (67 added, 22 removed lines),
-all of it additive — a new `DynamicScriptCompiledFromEmbedderCallback`, LA57
-external-pointer constants, and debug-protocol fields — so the embedder side
-should not need changes.
-
-`docs/v8-15.md` has the full write-up: why each extra arg is needed, how to turn
-CREL back on (it takes a change in both repositories), the local build recipe,
-and what has not been verified yet.
-
 -----
 
 # Local Builds (with act)
@@ -455,36 +329,6 @@ act workflow_dispatch \
   -W .github/workflows/build_lws_ios_x86_64.yml \
   -P macos-latest=-self-hosted \
   --var HOST_MACOS=true \
-  -j build
-```
-
-- V8 macOS x86_64
-```sh
-act workflow_dispatch \
-  -W .github/workflows/build_v8_macos_x86_64.yml \
-  -P macos-latest=-self-hosted \
-  --var HOST_MACOS=true \
-  --input v8_version=13.5.119 \
-  -j build
-```
-
-- V8 macOS arm64
-```sh
-act workflow_dispatch \
-  -W .github/workflows/build_v8_macos_arm64.yml \
-  -P macos-latest=-self-hosted \
-  --var HOST_MACOS=true \
-  --input v8_version=13.5.119 \
-  -j build
-```
-
-- V8 iOS device (arm64)
-```sh
-act workflow_dispatch \
-  -W .github/workflows/build_v8_ios_arm64.yml \
-  -P macos-latest=-self-hosted \
-  --var HOST_MACOS=true \
-  --input v8_version=13.5.119 \
   -j build
 ```
 
@@ -555,65 +399,5 @@ act workflow_dispatch \
   -P ubuntu-latest=catthehacker/ubuntu:act-22.04 \
   -P ubuntu-22.04=catthehacker/ubuntu:act-22.04 \
   --var HOST_MACOS=true \
-  -j build
-```
-
-- V8 Linux x86_64
-```sh
-act workflow_dispatch \
-  -W .github/workflows/build_v8_linux_x86_64.yml \
-  --artifact-server-path ./artifacts \
-  -P ubuntu-latest=catthehacker/ubuntu:act-22.04 \
-  -P ubuntu-22.04=catthehacker/ubuntu:act-22.04 \
-  --var HOST_MACOS=true \
-  --input v8_version=13.5.119 \
-  -j build
-```
-
-- V8 Linux arm64
-```sh
-act workflow_dispatch \
-  -W .github/workflows/build_v8_linux_arm64.yml \
-  --artifact-server-path ./artifacts \
-  -P ubuntu-latest=catthehacker/ubuntu:act-22.04 \
-  -P ubuntu-22.04=catthehacker/ubuntu:act-22.04 \
-  --var HOST_MACOS=true \
-  --input v8_version=13.5.119 \
-  -j build
-```
-
-- V8 Android arm64
-```sh
-act workflow_dispatch \
-  -W .github/workflows/build_v8_android_arm64.yml \
-  --artifact-server-path ./artifacts \
-  -P ubuntu-latest=catthehacker/ubuntu:act-22.04 \
-  -P ubuntu-22.04=catthehacker/ubuntu:act-22.04 \
-  --var HOST_MACOS=true \
-  --input v8_version=13.5.119 \
-  -j build
-```
-
-- V8 Android arm32
-```sh
-act workflow_dispatch \
-  -W .github/workflows/build_v8_android_arm32.yml \
-  --artifact-server-path ./artifacts \
-  -P ubuntu-latest=catthehacker/ubuntu:act-22.04 \
-  -P ubuntu-22.04=catthehacker/ubuntu:act-22.04 \
-  --var HOST_MACOS=true \
-  --input v8_version=13.5.119 \
-  -j build
-```
-
-- V8 Android x86_64
-```sh
-act workflow_dispatch \
-  -W .github/workflows/build_v8_android_x86_64.yml \
-  --artifact-server-path ./artifacts \
-  -P ubuntu-latest=catthehacker/ubuntu:act-22.04 \
-  -P ubuntu-22.04=catthehacker/ubuntu:act-22.04 \
-  --var HOST_MACOS=true \
-  --input v8_version=13.5.119 \
   -j build
 ```

@@ -17,7 +17,7 @@
 #      configure is plain argparse: an option an older version does not declare makes
 #      configure fail, so options newer than the oldest version we build cannot live
 #      in the per-platform files - and an option only one platform should carry cannot
-#      live in the version file either. Same reason as v8.extra_15.x.args.gn.
+#      live in the version file either.
 #
 #   2. Turns C++ RTTI back on (Node builds with -fno-rtti). Godot is compiled with
 #      RTTI on, and an embedder that derives from a Node or V8 class with virtual
