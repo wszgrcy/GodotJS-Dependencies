@@ -1,6 +1,4 @@
 name: GodotJS Dependencies (All)
-permissions:
-  contents: write
 on:
   workflow_dispatch:
     inputs:
@@ -26,13 +24,19 @@ jobs:
   # Node bundles are one matrix workflow, called once per platform so that
   # vars.SKIP_APPLE / vars.SKIP_WINDOWS / vars.SKIP_ANDROID / vars.SKIP_IOS switch
   # them off per platform.
-  # Each platform produces its own release asset (node_<version>_<platform>.<arch>.zip),
-  # because the archives are far too big to put every platform into one download.
+  # Each platform publishes its own release asset (node_<version>_<platform>.<arch>.tar.zst,
+  # with a .sha256 beside it) as soon as its build finishes - the archives are far too big
+  # to put every platform into one download, and softprops/action-gh-release replaces a
+  # platform's own file on a rerun without touching what the others uploaded. So this file
+  # has no publish step: it only starts the platform builds and says which release they
+  # should publish into (bundle_tag; an empty one means the platform's own default,
+  # node-<version>).
   node_linux:
     uses: ./.github/workflows/build_node.yml
     with:
       node_version: ${{ inputs.node_version }}
       only: linux
+      release_tag: ${{ inputs.bundle_tag }}
     secrets: inherit
 
   node_macos:
@@ -41,6 +45,7 @@ jobs:
     with:
       node_version: ${{ inputs.node_version }}
       only: macos
+      release_tag: ${{ inputs.bundle_tag }}
     secrets: inherit
 
   node_windows:
@@ -49,6 +54,7 @@ jobs:
     with:
       node_version: ${{ inputs.node_version }}
       only: windows
+      release_tag: ${{ inputs.bundle_tag }}
     secrets: inherit
 
   # Android Node is cross-compiled with the NDK (android arm64 and android x86_64;
@@ -64,6 +70,7 @@ jobs:
     with:
       node_version: ${{ inputs.node_version }}
       only: android
+      release_tag: ${{ inputs.bundle_tag }}
     secrets: inherit
 
   # iOS as well: gyp has no ios flavour, so the toolchain reaches configure as wrapper
@@ -78,120 +85,5 @@ jobs:
     with:
       node_version: ${{ inputs.node_version }}
       only: ios
+      release_tag: ${{ inputs.bundle_tag }}
     secrets: inherit
-
-  publish:
-    runs-on: ubuntu-22.04
-    permissions:
-      contents: write
-    needs:
-      - node_linux
-      - node_macos
-      - node_windows
-      - node_android
-      - node_ios
-    if: >-
-      ${{
-        always() &&
-        (needs.node_linux.result == 'success' || needs.node_linux.result == 'skipped') &&
-        (needs.node_macos.result == 'success' || needs.node_macos.result == 'skipped') &&
-        (needs.node_windows.result == 'success' || needs.node_windows.result == 'skipped') &&
-      (needs.node_android.result == 'success' || needs.node_android.result == 'skipped') &&
-      (needs.node_ios.result == 'success' || needs.node_ios.result == 'skipped')
-      }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: staging/
-          merge-multiple: true
-
-      - name: packaging
-        id: pack
-        run: |
-          set -euo pipefail
-          sudo apt-get update -y
-          sudo apt-get install -y --no-install-recommends zip unzip zstd
-          # Same check the per-platform jobs do on their own runner; here it is quick
-          # because apt provides zstd. It compresses a sample and reads it back, so a
-          # broken zstd is not discovered halfway through the list below.
-          zstd --version
-          printf 'checkcheckcheck\n%.0s' $(seq 1 200) | zstd -q -15 | zstd -dcq | cmp - <(printf 'checkcheckcheck\n%.0s' $(seq 1 200))
-          echo "Downloaded artifacts layout:"
-          ls -R staging || true
-
-          # Node gets one archive per platform: the headers are shared, the libraries are
-          # not, and one platform's set is already big. The name carries the platform so an
-          # engine build downloads only what it links. zstd rather than zip because these
-          # are static libraries and deflate leaves most of the possible saving on the
-          # table for that kind of file.
-          shopt -s nullglob
-          for platform_dir in staging/node/*.release staging/node/*_release; do
-            [ -d "$platform_dir" ] || continue
-            name="$(basename "$platform_dir")"
-            plat_arch="${name%_release}"
-            plat_arch="${plat_arch%.release}"
-            # One name shape for every platform: the directory is macos.arm64.release
-            # but windows_x86_64_release, and the asset names have to agree.
-            plat_arch="${plat_arch//./_}"
-            asset="node_${{ github.event.inputs.node_version }}_${plat_arch}.tar.zst"
-            bash Scripts/tools/zstd_tool.sh pack --directory staging --name node \
-              --out "staging/$asset" --level 15
-            echo "Created Node bundle: staging/$asset"
-          done
-
-          # nodejs.org publishes SHASUMS256.txt next to its tarballs for exactly the
-          # reason that applies here: these archives get downloaded over a network by
-          # whoever builds the engine. The release page carries the same list. Bundles
-          # that a Node platform published for itself are not in this file - each of
-          # those has its own .sha256 beside it.
-          names=""
-          for pattern in "*.zip" "*.tar.zst"; do
-            for f in staging/$pattern; do
-              if [ -f "$f" ]; then
-                names="$names $(basename "$f")"
-              fi
-            done
-          done
-          if [ -n "$names" ]; then
-            ( cd staging && sha256sum $names > SHA256SUMS.txt )
-            echo "staging/SHA256SUMS.txt:"
-            cat staging/SHA256SUMS.txt
-          fi
-
-          # The release page gets the list that was actually produced, which is the
-          # quickest way to see which platforms made it.
-          assets=""
-          for pattern in "*.zip" "*.tar.zst"; do
-            for archive in staging/$pattern; do
-              [ -f "$archive" ] || continue
-              assets="$assets $(basename "$archive")"
-            done
-          done
-          printf 'assets=%s\n' "${assets# }" >> "$GITHUB_OUTPUT"
-
-      - name: Create Release and Upload Assets
-        # softprops/action-gh-release rather than gh written out by hand, for the same
-        # reason build_node.yml uses it: it updates whatever release already exists for the
-        # tag - the usual case, since a Node platform publishes itself as soon as it
-        # finishes - and replaces these files by name without touching assets another job
-        # put there.
-        #
-        # prerelease is deliberately left out: when the tag's release already exists and
-        # nothing is said about it, the action keeps whatever it was marked as.
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ github.event.inputs.bundle_tag }}
-          name: ${{ github.event.inputs.bundle_tag }}
-          target_commitish: ${{ github.sha }}
-          body: "Bundles: ${{ steps.pack.outputs.assets }}"
-          token: ${{ github.token }}
-          files: |
-            staging/*.zip
-            staging/*.tar.zst
-            staging/SHA256SUMS.txt
-          overwrite_files: true
-          # Which platforms were asked for decides what is here, so an
-          # unmatched pattern is normal. The packaging step is what fails the run if it
-          # was asked to produce something and could not.
-          fail_on_unmatched_files: false
-
