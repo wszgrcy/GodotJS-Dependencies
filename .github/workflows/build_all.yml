@@ -20,8 +20,8 @@ jobs:
   # One version input: node_version, and there is no V8 input and no V8 job. The Node
   # bundle carries V8's headers and libraries inside it (Node ships V8 in its own tree),
   # and that is what the GodotJS module compiles and links against, so a release here is
-  # node_* plus lws_* and nothing else. tools/node_v8_version.sh stays for anyone who
-  # needs the number: it prints the V8 version a given Node embeds (26.13.1 -> 14.6.202.34).
+  # node_* and nothing else. tools/node_v8_version.sh stays for anyone who needs the
+  # number: it prints the V8 version a given Node embeds (26.13.1 -> 14.6.202.34).
 
   # Node bundles are one matrix workflow, called once per platform so that
   # vars.SKIP_APPLE / vars.SKIP_WINDOWS / vars.SKIP_ANDROID / vars.SKIP_IOS switch
@@ -80,60 +80,6 @@ jobs:
       only: ios
     secrets: inherit
 
-  lws_linux_x86_64:
-    uses: ./.github/workflows/build_lws_linux_x86_64.yml
-    secrets: inherit
-
-  lws_linux_arm64:
-    uses: ./.github/workflows/build_lws_linux_arm64.yml
-    secrets: inherit
-
-  # Android LWS builds (use NDK r23c toolchain)
-  lws_android_arm64:
-    uses: ./.github/workflows/build_lws_android_arm64.yml
-    secrets: inherit
-
-  lws_android_arm32:
-    uses: ./.github/workflows/build_lws_android_arm32.yml
-    secrets: inherit
-
-  lws_android_x86_64:
-    uses: ./.github/workflows/build_lws_android_x86_64.yml
-    secrets: inherit
-
-  lws_ios_arm64:
-    if: ${{ vars.SKIP_APPLE != 'true' }}
-    uses: ./.github/workflows/build_lws_ios_arm64.yml
-    secrets: inherit
-
-  # The iOS simulator runs on Intel Macs (and on Apple Silicon under Rosetta), and
-  # Godot's simulator export builds arch=x86_64, so the debugger bridge needs a
-  # simulator-SDK build of lws next to the device one.
-  lws_ios_x86_64:
-    if: ${{ vars.SKIP_APPLE != 'true' }}
-    uses: ./.github/workflows/build_lws_ios_x86_64.yml
-    secrets: inherit
-
-  lws_macos_arm64:
-    if: ${{ vars.SKIP_APPLE != 'true' }}
-    uses: ./.github/workflows/build_lws_macos_arm64.yml
-    secrets: inherit
-
-  lws_macos_x86_64:
-    if: ${{ vars.SKIP_APPLE != 'true' }}
-    uses: ./.github/workflows/build_lws_macos_x86_64.yml
-    secrets: inherit
-
-  lws_windows_x86_64:
-    if: ${{ vars.SKIP_WINDOWS != 'true' }}
-    uses: ./.github/workflows/build_lws_windows_x86_64.yml
-    secrets: inherit
-
-  lws_windows_arm64:
-    if: ${{ vars.SKIP_WINDOWS != 'true' }}
-    uses: ./.github/workflows/build_lws_windows_arm64.yml
-    secrets: inherit
-
   publish:
     runs-on: ubuntu-22.04
     permissions:
@@ -144,17 +90,6 @@ jobs:
       - node_windows
       - node_android
       - node_ios
-      - lws_linux_x86_64
-      - lws_linux_arm64
-      - lws_android_arm64
-      - lws_android_arm32
-      - lws_android_x86_64
-      - lws_ios_arm64
-      - lws_ios_x86_64
-      - lws_macos_arm64
-      - lws_macos_x86_64
-      - lws_windows_arm64
-      - lws_windows_x86_64
     if: >-
       ${{
         always() &&
@@ -162,18 +97,7 @@ jobs:
         (needs.node_macos.result == 'success' || needs.node_macos.result == 'skipped') &&
         (needs.node_windows.result == 'success' || needs.node_windows.result == 'skipped') &&
       (needs.node_android.result == 'success' || needs.node_android.result == 'skipped') &&
-      (needs.node_ios.result == 'success' || needs.node_ios.result == 'skipped') &&
-        (needs.lws_linux_x86_64.result == 'success' || needs.lws_linux_x86_64.result == 'skipped') &&
-        (needs.lws_linux_arm64.result == 'success' || needs.lws_linux_arm64.result == 'skipped') &&
-        (needs.lws_android_arm64.result == 'success' || needs.lws_android_arm64.result == 'skipped') &&
-        (needs.lws_android_arm32.result == 'success' || needs.lws_android_arm32.result == 'skipped') &&
-        (needs.lws_android_x86_64.result == 'success' || needs.lws_android_x86_64.result == 'skipped') &&
-        (needs.lws_ios_arm64.result == 'success' || needs.lws_ios_arm64.result == 'skipped') &&
-        (needs.lws_ios_x86_64.result == 'success' || needs.lws_ios_x86_64.result == 'skipped') &&
-        (needs.lws_macos_arm64.result == 'success' || needs.lws_macos_arm64.result == 'skipped') &&
-        (needs.lws_macos_x86_64.result == 'success' || needs.lws_macos_x86_64.result == 'skipped') &&
-        (needs.lws_windows_arm64.result == 'success' || needs.lws_windows_arm64.result == 'skipped') &&
-        (needs.lws_windows_x86_64.result == 'success' || needs.lws_windows_x86_64.result == 'skipped')
+      (needs.node_ios.result == 'success' || needs.node_ios.result == 'skipped')
       }}
     steps:
       - uses: actions/download-artifact@v4
@@ -194,15 +118,6 @@ jobs:
           printf 'checkcheckcheck\n%.0s' $(seq 1 200) | zstd -q -15 | zstd -dcq | cmp - <(printf 'checkcheckcheck\n%.0s' $(seq 1 200))
           echo "Downloaded artifacts layout:"
           ls -R staging || true
-
-          # A directory is only zipped when its jobs ran: a platform switched off by
-          # vars.SKIP_* leaves it out, and that is not an error.
-          if [ -d staging/lws ]; then
-            (cd staging && zip -r "lws_4.3.zip" lws/)
-            echo "Created LWS bundle: staging/lws_4.3.zip"
-          else
-            echo "No lws/ artifacts, skipped"
-          fi
 
           # Node gets one archive per platform: the headers are shared, the libraries are
           # not, and one platform's set is already big. The name carries the platform so an

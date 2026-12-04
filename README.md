@@ -1,7 +1,7 @@
 # GodotJS-Dependencies
-Workflows to build all dependencies of GodotJS (node and libwebsockets). V8 is not
-built here on its own: it comes inside the Node package, so a release carries no
-standalone V8 archive.
+Workflows to build the dependencies of GodotJS, which is just Node. V8 is not built
+here on its own: it comes inside the Node package, so a release carries no standalone
+V8 archive.
 
 
 - https://github.com/actions/runner-images
@@ -35,15 +35,6 @@ uses C++20 library pieces that libstdc++ 12 carries only in incomplete form
 on). A newer clang paired with libstdc++ 12 headers therefore fails deep inside
 `src/heap/cppgc`, half an hour into the build - so the pair is fixed and asserted
 instead of left to whatever the image happens to resolve.
-
-The eleven `lws_*` jobs always build. libwebsockets is not a JS
-runtime: GodotJS uses it as the WebSocket transport for the debugger connection,
-because Godot's own `modules/websocket` cannot finish the handshake with Chrome
-DevTools (see the `JSB_WITH_LWS` note in GodotJS's `SCsub`). The engine turns that
-define on only when it finds the library under `lws/<platform>_<arch>_release/`, and
-the name it looks for is built out of its own platform and architecture, so a stage
-directory named any other way leaves an engine build without the debugger transport
-and does not fail it.
 
 
 ## V8 versions
@@ -275,129 +266,4 @@ simulator but not that triple - so there is no rustc that can compile Temporal f
 it. The device bundle keeps Temporal; only the simulator bundle lacks that one JS
 API.
 
------
 
-# Local Builds (with act)
-
-This repository supports running our GitHub Actions locally with [act](https://github.com/nektos/act).
-
-Important:
-- Always pass: `--var HOST_MACOS=true` when running with act. It is required for macOS/iOS jobs and harmless for others.
-- On Apple Silicon, add `--container-architecture linux/amd64` for Linux/Android jobs.
-- Map macOS runners to your host: `-P macos-latest=-self-hosted`.
-- Use `workflow_dispatch` on each workflow file directly (do not use build_all.yml for local runs).
-
-Common arguments you can reuse:
-- Docker images for Ubuntu:
-  `-P ubuntu-latest=catthehacker/ubuntu:act-22.04 -P ubuntu-22.04=catthehacker/ubuntu:act-22.04`
-- Artifact server path (optional): `--artifact-server-path ./artifacts`
-
-Examples below use `--var HOST_MACOS=true` in all commands (safe across platforms).
-
-## macOS Host (run on your Mac)
-
-- LWS macOS x86_64
-```sh
-act workflow_dispatch \
-  -W .github/workflows/build_lws_macos_x86_64.yml \
-  -P macos-latest=-self-hosted \
-  --var HOST_MACOS=true \
-  -j build
-```
-
-- LWS macOS arm64
-```sh
-act workflow_dispatch \
-  -W .github/workflows/build_lws_macos_arm64.yml \
-  -P macos-latest=-self-hosted \
-  --var HOST_MACOS=true \
-  -j build
-```
-
-- LWS iOS device (arm64)
-```sh
-act workflow_dispatch \
-  -W .github/workflows/build_lws_ios_arm64.yml \
-  -P macos-latest=-self-hosted \
-  --var HOST_MACOS=true \
-  -j build
-```
-
-- LWS iOS simulator (x86_64)
-```sh
-act workflow_dispatch \
-  -W .github/workflows/build_lws_ios_x86_64.yml \
-  -P macos-latest=-self-hosted \
-  --var HOST_MACOS=true \
-  -j build
-```
-
-## Linux/Android (run in Docker)
-
-Add these flags on Apple Silicon: `--container-architecture linux/amd64`.
-
-- LWS Linux x86_64
-```sh
-act workflow_dispatch \
-  -W .github/workflows/build_lws_linux_x86_64.yml \
-  --artifact-server-path ./artifacts \
-  -P ubuntu-latest=catthehacker/ubuntu:act-22.04 \
-  -P ubuntu-22.04=catthehacker/ubuntu:act-22.04 \
-  --var HOST_MACOS=true \
-  -j build
-```
-
-- LWS Linux arm64 (cross)
-```sh
-act workflow_dispatch \
-  -W .github/workflows/build_lws_linux_arm64.yml \
-  --artifact-server-path ./artifacts \
-  -P ubuntu-latest=catthehacker/ubuntu:act-22.04 \
-  -P ubuntu-22.04=catthehacker/ubuntu:act-22.04 \
-  --var HOST_MACOS=true \
-  -j build
-```
-
-- LWS Linux arm32 (cross)
-```sh
-act workflow_dispatch \
-  -W .github/workflows/build_lws_linux_arm32.yml \
-  --artifact-server-path ./artifacts \
-  -P ubuntu-latest=catthehacker/ubuntu:act-22.04 \
-  -P ubuntu-22.04=catthehacker/ubuntu:act-22.04 \
-  --var HOST_MACOS=true \
-  -j build
-```
-
-- LWS Android arm64
-```sh
-act workflow_dispatch \
-  -W .github/workflows/build_lws_android_arm64.yml \
-  --artifact-server-path ./artifacts \
-  -P ubuntu-latest=catthehacker/ubuntu:act-22.04 \
-  -P ubuntu-22.04=catthehacker/ubuntu:act-22.04 \
-  --var HOST_MACOS=true \
-  -j build
-```
-
-- LWS Android arm32
-```sh
-act workflow_dispatch \
-  -W .github/workflows/build_lws_android_arm32.yml \
-  --artifact-server-path ./artifacts \
-  -P ubuntu-latest=catthehacker/ubuntu:act-22.04 \
-  -P ubuntu-22.04=catthehacker/ubuntu:act-22.04 \
-  --var HOST_MACOS=true \
-  -j build
-```
-
-- LWS Android x86_64
-```sh
-act workflow_dispatch \
-  -W .github/workflows/build_lws_android_x86_64.yml \
-  --artifact-server-path ./artifacts \
-  -P ubuntu-latest=catthehacker/ubuntu:act-22.04 \
-  -P ubuntu-22.04=catthehacker/ubuntu:act-22.04 \
-  --var HOST_MACOS=true \
-  -j build
-```
