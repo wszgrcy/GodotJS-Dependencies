@@ -14,6 +14,15 @@ on:
         required: false
         default: "26.13.1"
 
+permissions:
+  # Every job here just starts build_node.yml, and that workflow publishes each
+  # platform's bundle as a release asset, which needs contents: write. GitHub only lets
+  # a called workflow use permissions the calling job already has, so the write access
+  # has to be granted here too: without it the repository default is contents: read and
+  # the whole run is rejected before any job starts, with
+  # "is requesting 'contents: write', but is only allowed 'contents: read'".
+  contents: write
+
 jobs:
   # One version input: node_version, and there is no V8 input and no V8 job. The Node
   # bundle carries V8's headers and libraries inside it (Node ships V8 in its own tree),
