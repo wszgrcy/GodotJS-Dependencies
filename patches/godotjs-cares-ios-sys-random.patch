@@ -1,0 +1,48 @@
+Stop c-ares from including <sys/random.h> on an iOS build
+
+deps/cares/config/darwin/ares_config.h is used for every Apple target
+(deps/cares/cares.gyp: `OS=="mac" or OS=="ios"` selects config/darwin). It turns
+the header on for all of them and the function off:
+
+    #define HAVE_SYS_RANDOM_H 1
+    /* #undef HAVE_GETRANDOM */
+
+The iPhoneOS and iPhoneSimulator SDKs carry no <sys/random.h>, so compiling the
+first c-ares file that trusts that combination ended the iOS build:
+
+    ../../deps/cares/src/lib/util/ares_rand.c:37:12: fatal error:
+      'sys/random.h' file not found
+       37 | #  include <sys/random.h>
+
+The include only exists to declare getrandom() (that is what the comment above it
+says, and HAVE_GETRANDOM is the only place ares_rand.c uses anything from it), so
+requiring both macros keeps the include exactly where it does something: it stays
+on Linux, Android, FreeBSD, Solaris and OpenHarmony (those configs turn both
+macros on) and it is dropped on macOS, where the header exists but nothing in the
+file needed it. On the Apple targets getrandom() was already not being called, so
+nothing that worked before changes: iOS uses the arc4random_buf() backend, which
+HAVE_ARC4RANDOM_BUF already selects on Apple.
+
+This include is the only place the macro is used - the other places it appears in
+deps/cares are the config templates that define it.
+
+Measured on Node 26.13.1 with the iPhoneOS 26.5 SDK: this was one of the two
+compile errors that stopped `./configure --dest-os=ios` from finishing, and both
+Apple targets reported it.
+
+--- a/deps/cares/src/lib/util/ares_rand.c
++++ b/deps/cares/src/lib/util/ares_rand.c
+@@ -33,7 +33,12 @@
+ #  include <AvailabilityMacros.h>
+ #endif
+ 
+-#ifdef HAVE_SYS_RANDOM_H
++/* <sys/random.h> is only here to declare getrandom(), so it is only needed where
++ * getrandom() is actually used. The Apple configuration turns the header on for
++ * every Apple platform while leaving HAVE_GETRANDOM off, and the iPhoneOS and
++ * iPhoneSimulator SDKs ship no <sys/random.h> at all, so an iOS build stopped on
++ * this include with "file not found". */
++#if defined(HAVE_SYS_RANDOM_H) && defined(HAVE_GETRANDOM)
+ #  include <sys/random.h>
+ #endif
+ 

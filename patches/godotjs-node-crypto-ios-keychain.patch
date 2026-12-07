@@ -1,0 +1,105 @@
+Keep the macOS keychain out of the iOS crypto build
+
+src/crypto/crypto_context.cc decides where the system root certificates come
+from with `#ifdef __APPLE__`, and the Apple branch reads the keychain trust
+settings: SecTrustSettingsCopyTrustSettings plus the kSecTrustSettings* keys it
+matches (Application, Policy, PolicyString, Result, ResultTrustRoot,
+ResultTrustAsRoot, ResultDeny, DomainUser, DomainAdmin). Apple only provides that
+API on macOS, so the SDKs of the iOS family declare none of it and the iOS build
+stopped with fifteen errors in one file:
+
+    ../../src/crypto/crypto_context.cc:328:43: error: use of undeclared identifier
+      'kSecTrustSettingsApplication'
+      328 |   if (CFDictionaryContainsKey(trust_dict, kSecTrustSettingsApplication)) {
+    ...
+    15 errors generated.
+
+The API is not just missing from the headers there: an iOS app has no system trust
+store it is allowed to read, so there is nothing those calls could return. macOS
+is the only Apple platform with per-certificate trust settings (the user and admin
+domains the code walks), so the gate is put on the platform rather than on the
+family-wide __APPLE__: TARGET_OS_IPHONE names the iOS family - device,
+simulator, Mac Catalyst, tvOS, watchOS - and everything else Apple is treated as
+the macOS case it was before. Asking for the family flag rather than for
+TARGET_OS_OSX also keeps the failure loud: an Apple SDK that defines neither would
+hit the original compile errors instead of quietly dropping keychain support from
+a macOS build.
+
+An iOS build then takes the branch every other POSIX platform takes,
+GetOpenSSLSystemCertificates(), which reads SSL_CERT_FILE / SSL_CERT_DIR and the
+OpenSSL default paths and finds nothing on iOS, as on Android. TLS behaviour on
+iOS does not change with this: the built-in roots are already the default, because
+--use-system-ca is opt-in on every platform (src/node_options.cc reads it from
+NODE_USE_SYSTEM_CA), so an iOS embedder keeps Node's own root set and can add more
+with --use-extra-ca-certs or tls.setDefaultCACertificates().
+
+The three `__APPLE__` tests that decide the code layout are switched together, so a
+definition and its call site cannot disagree: the block defining
+IsTrustDictionaryTrustedForPolicy / IsCertificateTrustValid /
+ReadMacOSKeychainCertificates, the `#endif` that closes it, and the choice inside
+InitializeSystemStoreCertificates(). `#include <Security/Security.h>` stays for
+every Apple platform - the framework is there on iOS, and nothing else in this
+file needs it either way.
+
+Measured on Node 26.13.1: this and the c-ares <sys/random.h> include were the only
+two compile errors that stopped `./configure --dest-os=ios` from finishing, and
+both Apple targets reported them. The same two files were then compiled in a
+linux/x86_64 build of the patched tree, where nothing about the defines changes.
+
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -24,6 +24,20 @@
+ #include <openssl/x509v3.h>
+ #ifdef __APPLE__
+ #include <Security/Security.h>
++#include <TargetConditionals.h>
++#endif
++
++// Everything below that reads the system trust store goes through the keychain
++// trust-settings API (SecTrustSettingsCopyTrustSettings and the kSecTrustSettings*
++// keys it reads). That API is macOS-only: the SDKs of the iOS family - device,
++// simulator, Mac Catalyst - declare none of it, and an iOS app has no readable
++// system trust store to use it on. TARGET_OS_IPHONE is the flag that names that
++// family, so it is asked directly: an Apple SDK that does not say which family it
++// belongs to keeps the macOS behaviour instead of quietly losing it.
++// So only a macOS build reads the keychain; an iOS build falls in with Linux and
++// Android and reads certificate files instead.
++#if defined(__APPLE__) && !(defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
++#define NODE_CRYPTO_READS_MACOS_KEYCHAIN 1
+ #endif
+ 
+ #ifdef _WIN32
+@@ -320,7 +334,7 @@
+ // Licensed under a BSD-style license
+ // See https://chromium.googlesource.com/chromium/src/+/HEAD/LICENSE for
+ // details.
+-#ifdef __APPLE__
++#ifdef NODE_CRYPTO_READS_MACOS_KEYCHAIN
+ TrustStatus IsTrustDictionaryTrustedForPolicy(CFDictionaryRef trust_dict,
+                                               bool is_self_issued) {
+   // Trust settings may be scoped to a single application
+@@ -622,7 +636,7 @@
+   }
+   CFRelease(curr_anchors);
+ }
+-#endif  // __APPLE__
++#endif  // NODE_CRYPTO_READS_MACOS_KEYCHAIN
+ 
+ #ifdef _WIN32
+ 
+@@ -891,13 +905,13 @@
+ 
+ static std::vector<ncrypto::X509Pointer> InitializeSystemStoreCertificates() {
+   std::vector<ncrypto::X509Pointer> system_store_certs;
+-#ifdef __APPLE__
++#ifdef NODE_CRYPTO_READS_MACOS_KEYCHAIN
+   ReadMacOSKeychainCertificates(&system_store_certs);
+ #endif
+ #ifdef _WIN32
+   ReadWindowsCertificates(&system_store_certs);
+ #endif
+-#if !defined(__APPLE__) && !defined(_WIN32)
++#if !defined(NODE_CRYPTO_READS_MACOS_KEYCHAIN) && !defined(_WIN32)
+   GetOpenSSLSystemCertificates(&system_store_certs);
+ #endif
+   return system_store_certs;

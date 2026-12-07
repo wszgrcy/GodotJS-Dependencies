@@ -1,0 +1,58 @@
+Link CoreFoundation into the iOS build's own link lines
+
+node.gypi names two Apple frameworks, but only for macOS:
+
+    [ 'OS=="mac"', {
+      # linking Corefoundation is needed since certain macOS debugging tools
+      # like Instruments require it for some features. Security is needed for
+      # --use-system-ca.
+      'libraries': [ '-framework CoreFoundation -framework Security' ],
+
+An iOS build reports OS=="ios", so it gets neither. The second one is correct to
+leave out - the keychain trust API --use-system-ca uses does not exist on iOS (see
+patches/godotjs-node-crypto-ios-keychain.patch) - but the first one is needed, for
+the reason already written down for abseil: absl::time_internal::cctz::local_time_zone
+calls CFTimeZoneCopyDefault, CFStringGetCString and friends, and every link that
+takes those members of libabseil.a has to resolve them. patches/godotjs-node-abseil-ios-corefoundation.patch
+puts the framework on the *direct* dependents of the abseil target, which is what
+the build-time programs (torque, mksnapshot, js2c) needed; gyp does not carry
+direct_dependent_settings any further than that, so the last link - the one that
+takes libabseil.a along with libnode.a and the rest - still had no framework on
+its command line:
+
+    $ ninja -C out/Release -t commands node | tail -1 | grep -c framework
+    0
+
+That link is also the one package_node.sh reads to write link.txt, so the bundle
+recorded no system framework at all; an embedder then has to guess that it owes
+CoreFoundation to abseil. GodotJS and gode both link the iOS libnode with every
+member forced in, which is the case that needs it most.
+
+So the iOS target is given the framework where macOS already carries it. The
+generated line for the `node` link (read out of a --dest-os=ios configure of
+26.13.1) ends up naming it beside -pthread and -lm, and link.txt gets
+`system -framework CoreFoundation` the way a macOS bundle gets it today - which is
+what makes the framework reach whoever links the bundle, instead of only this
+build.
+
+Nothing about a macOS, Linux, Windows, Android bundle changes: the condition only
+matches OS=="ios", and that condition list is otherwise untouched.
+
+--- a/node.gypi
++++ b/node.gypi
+@@ -280,6 +280,15 @@
+         'NODE_PLATFORM="darwin"',
+       ],
+     }],
++    [ 'OS=="ios"', {
++      # CoreFoundation again, for the reason in the macOS line above: abseil's
++      # time-zone lookup calls CFTimeZoneCopyDefault and friends, and an embedder
++      # that links every member of libabseil.a needs those symbols resolved.
++      # Security is not here, because the keychain trust API that --use-system-ca
++      # uses on macOS does not exist on iOS.
++      'libraries': [ '-framework CoreFoundation' ],
++    }],
++
+     [ 'OS=="freebsd"', {
+       'libraries': [
+         '-lutil',

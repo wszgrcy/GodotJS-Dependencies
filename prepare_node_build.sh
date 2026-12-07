@@ -457,8 +457,14 @@ apply_build_patch "$SCRIPT_DIR/patches/godotjs-node-libffi-win-arm64-link-obj.pa
                   "our libffi fix that puts the Windows/arm64 assembly object where dependents link it" always
 apply_build_patch "$SCRIPT_DIR/patches/godotjs-node-abseil-ios-corefoundation.patch" \
                   "our abseil fix that names CoreFoundation for an iOS build" always
+apply_build_patch "$SCRIPT_DIR/patches/godotjs-node-gypi-ios-corefoundation.patch" \
+                  "our fix that puts CoreFoundation on an iOS build's own link lines" always
 apply_build_patch "$SCRIPT_DIR/patches/godotjs-node-js2c-ios-frameworks.patch" \
                   "our js2c fix that names the frameworks its objects need on an iOS build" always
+apply_build_patch "$SCRIPT_DIR/patches/godotjs-cares-ios-sys-random.patch" \
+                  "our c-ares fix that only includes <sys/random.h> where getrandom exists" always
+apply_build_patch "$SCRIPT_DIR/patches/godotjs-node-crypto-ios-keychain.patch" \
+                  "our crypto fix that keeps the macOS keychain trust API off iOS builds" always
 apply_build_patch "$SCRIPT_DIR/patches/godotjs-gyp-win-clang-cl.patch" \
                   "our gyp hook that lets ninja use clang-cl on Windows" always
 apply_build_patch "$SCRIPT_DIR/patches/godotjs-gyp-win-host-toolset.patch" \
